@@ -456,8 +456,6 @@ pub(crate) enum Control {
     Wake(usize),
     /// The journal writer drained this Session below the low mark.
     JournalDrained(usize),
-    /// The journal writer failed for this Session (with the OS reason); end it.
-    JournalFailed(usize, String),
     /// A teardown finished; release freed heap on the next idle tick.
     SessionEnded,
     /// Hand every hosted Session (and the core's own lock/listener fds) to
@@ -823,9 +821,6 @@ impl Reactor {
                         None
                     });
                 }
-                Control::JournalFailed(slot, error) => {
-                    self.end_session(slot, Err(error));
-                }
                 Control::SessionEnded => {
                     self.release_pending = true;
                 }
@@ -1108,8 +1103,8 @@ impl Reactor {
 
 // ───────────────────────────── journal writer ─────────────────────────────
 
-struct JournalSession {
-    writer: RetainedOutputWriter,
+struct JournalSession<W = RetainedOutputWriter> {
+    writer: W,
     pressure: Arc<JournalBackpressure>,
     pending: Vec<u8>,
     first_pending_at: Option<Instant>,
@@ -1117,14 +1112,42 @@ struct JournalSession {
     /// released after `JOURNAL_IDLE_RELEASE` so a quiet terminal holds no
     /// batch capacity at all.
     last_chunk_at: Instant,
-    error: Option<String>,
+    /// Set while the journal cannot be written (disk full, I/O error). The
+    /// terminal keeps running; unwritten bytes wait in `pending` and the
+    /// write is retried at `stall.retry_at`.
+    stall: Option<JournalStall>,
+}
+
+/// A journal that could not be written. A full disk must never end a live
+/// terminal: the Session keeps running, the journal retries, and only
+/// replayable scrollback is at stake.
+struct JournalStall {
+    reason: String,
+    retry_at: Instant,
+    /// Oldest unwritten bytes discarded to keep `pending` bounded.
+    dropped_bytes: u64,
 }
 
 /// A Session whose journal saw no bytes for this long drops its batch
 /// buffer capacity (it is re-grown from the next chunk).
 const JOURNAL_IDLE_RELEASE: Duration = Duration::from_secs(1);
+/// How long a stalled journal waits before trying to write again.
+const JOURNAL_STALL_RETRY: Duration = Duration::from_millis(500);
+/// Unwritten output a stalled journal holds before discarding the oldest.
+const JOURNAL_STALL_MAX_BYTES: usize = 4 * 1024 * 1024;
 
-impl JournalSession {
+impl<W: Write> JournalSession<W> {
+    fn new(writer: W, pressure: Arc<JournalBackpressure>) -> Self {
+        Self {
+            writer,
+            pressure,
+            pending: Vec::new(),
+            first_pending_at: None,
+            last_chunk_at: Instant::now(),
+            stall: None,
+        }
+    }
+
     /// Idle diet: once a quiet second has passed since the last chunk and
     /// nothing is pending, the batch buffer's capacity goes back to the
     /// allocator. Returns whether anything was released.
@@ -1139,17 +1162,115 @@ impl JournalSession {
         false
     }
 
-    fn flush(&mut self) {
-        if self.pending.is_empty() || self.error.is_some() {
-            self.pending.clear();
+    /// When the writer next needs to act for this Session.
+    fn deadline(&self) -> Option<Instant> {
+        let first = self.first_pending_at?;
+        Some(match &self.stall {
+            Some(stall) => stall.retry_at,
+            None => first + JOURNAL_FLUSH_INTERVAL,
+        })
+    }
+
+    fn append(&mut self, data: &[u8], now: Instant) {
+        self.last_chunk_at = now;
+        if self.pending.is_empty() {
+            self.first_pending_at = Some(now);
+        }
+        self.pending.extend_from_slice(data);
+        if self.pending.len() >= JOURNAL_BATCH_MAX_BYTES {
+            self.flush(now, false);
+        }
+        if let Some(stall) = &mut self.stall {
+            if self.pending.len() > JOURNAL_STALL_MAX_BYTES {
+                let excess = self.pending.len() - JOURNAL_STALL_MAX_BYTES;
+                self.pending.drain(..excess);
+                stall.dropped_bytes = stall.dropped_bytes.saturating_add(excess as u64);
+            }
+        }
+    }
+
+    /// Write what is pending. A stalled journal is retried only once its
+    /// backoff has elapsed unless `force` (handoff quiesce, close). Returns
+    /// whether everything pending reached the file.
+    fn flush(&mut self, now: Instant, force: bool) -> bool {
+        if self.pending.is_empty() {
             self.first_pending_at = None;
-            return;
+            return true;
         }
-        if let Err(error) = self.writer.write_all(&self.pending) {
-            self.error = Some(format!("Failed to write output log: {error}"));
+        if !force
+            && self
+                .stall
+                .as_ref()
+                .is_some_and(|stall| now < stall.retry_at)
+        {
+            return false;
         }
-        self.pending.clear();
-        self.first_pending_at = None;
+        let mut written = 0;
+        let mut failure = None;
+        while written < self.pending.len() {
+            match self.writer.write(&self.pending[written..]) {
+                Ok(0) => {
+                    failure = Some("output journal accepted no bytes".to_string());
+                    break;
+                }
+                Ok(n) => written += n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    failure = Some(error.to_string());
+                    break;
+                }
+            }
+        }
+        self.pending.drain(..written);
+        match failure {
+            None => {
+                self.first_pending_at = None;
+                if let Some(stall) = self.stall.take() {
+                    crate::hook_assets::append_trace_log_line(&format!(
+                        "pty-core journal {} writing again after: {}{}",
+                        self.journal_label(),
+                        stall.reason,
+                        if stall.dropped_bytes > 0 {
+                            format!(" ({} bytes of scrollback lost)", stall.dropped_bytes)
+                        } else {
+                            String::new()
+                        }
+                    ));
+                }
+                true
+            }
+            Some(reason) => {
+                if self.stall.is_none() {
+                    crate::hook_assets::append_trace_log_line(&format!(
+                        "pty-core journal {} cannot write output log ({reason}); the terminal keeps running and the write is retried",
+                        self.journal_label(),
+                    ));
+                }
+                let dropped_bytes = self.stall.as_ref().map_or(0, |stall| stall.dropped_bytes);
+                self.stall = Some(JournalStall {
+                    reason,
+                    retry_at: now + JOURNAL_STALL_RETRY,
+                    dropped_bytes,
+                });
+                false
+            }
+        }
+    }
+
+    fn journal_label(&self) -> String {
+        format!("slot {}", self.pressure.slot.load(Ordering::Acquire))
+    }
+
+    fn unwritten_error(&self) -> Option<String> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "Failed to write output log: {}",
+            self.stall
+                .as_ref()
+                .map_or("bytes still pending", |stall| stall.reason.as_str())
+        ))
     }
 }
 
@@ -1165,8 +1286,7 @@ fn run_journal_writer(rx: mpsc::Receiver<JournalMsg>, reactor: ReactorHandle) {
             .any(|s| s.pending.capacity() > 0 && s.pending.is_empty());
         let next_deadline = sessions
             .values()
-            .filter_map(|s| s.first_pending_at)
-            .map(|at| at + JOURNAL_FLUSH_INTERVAL)
+            .filter_map(JournalSession::deadline)
             .min()
             .or_else(|| holds_capacity.then(|| now + JOURNAL_IDLE_RELEASE));
         let message = match next_deadline {
@@ -1186,17 +1306,7 @@ fn run_journal_writer(rx: mpsc::Receiver<JournalMsg>, reactor: ReactorHandle) {
                 writer,
                 pressure,
             }) => {
-                sessions.insert(
-                    id,
-                    JournalSession {
-                        writer,
-                        pressure,
-                        pending: Vec::new(),
-                        first_pending_at: None,
-                        last_chunk_at: Instant::now(),
-                        error: None,
-                    },
-                );
+                sessions.insert(id, JournalSession::new(writer, pressure));
             }
             Some(JournalMsg::Chunk { id, data }) => {
                 let Some(session) = sessions.get_mut(&id) else {
@@ -1214,28 +1324,17 @@ fn run_journal_writer(rx: mpsc::Receiver<JournalMsg>, reactor: ReactorHandle) {
                     session.pressure.paused.store(false, Ordering::Release);
                     reactor.send(Control::JournalDrained(slot));
                 }
-                session.last_chunk_at = Instant::now();
-                if session.error.is_none() {
-                    if session.pending.is_empty() {
-                        session.first_pending_at = Some(Instant::now());
-                    }
-                    session.pending.extend_from_slice(&data);
-                    if session.pending.len() >= JOURNAL_BATCH_MAX_BYTES {
-                        session.flush();
-                    }
-                    if let Some(error) = &session.error {
-                        reactor.send(Control::JournalFailed(slot, error.clone()));
-                    }
-                }
+                // A write failure (disk full) never ends the Session: the
+                // bytes stay pending and the flush below retries them.
+                session.append(&data, Instant::now());
             }
             Some(JournalMsg::Flush { id, ack }) => {
+                // Handoff quiesce: the new core reopens the file at its
+                // length, so every byte must be on disk or the handoff waits.
                 let result = match sessions.get_mut(&id) {
                     Some(session) => {
-                        session.flush();
-                        match session.error.clone() {
-                            Some(error) => Err(error),
-                            None => Ok(()),
-                        }
+                        session.flush(Instant::now(), true);
+                        session.unwritten_error().map_or(Ok(()), Err)
                     }
                     None => Ok(()),
                 };
@@ -1244,13 +1343,10 @@ fn run_journal_writer(rx: mpsc::Receiver<JournalMsg>, reactor: ReactorHandle) {
             Some(JournalMsg::Close { id, ack }) => {
                 let result = match sessions.remove(&id) {
                     Some(mut session) => {
-                        session.flush();
+                        session.flush(Instant::now(), true);
                         // Drop the writer: closes the file and its retention
                         // record like the old writer thread's exit did.
-                        match session.error.take() {
-                            Some(error) => Err(error),
-                            None => Ok(()),
-                        }
+                        session.unwritten_error().map_or(Ok(()), Err)
                     }
                     None => Ok(()),
                 };
@@ -1259,21 +1355,11 @@ fn run_journal_writer(rx: mpsc::Receiver<JournalMsg>, reactor: ReactorHandle) {
             None => {}
         }
         let now = Instant::now();
-        let mut failed = Vec::new();
         for session in sessions.values_mut() {
-            if session
-                .first_pending_at
-                .is_some_and(|at| now.duration_since(at) >= JOURNAL_FLUSH_INTERVAL)
-            {
-                session.flush();
-                if let Some(error) = &session.error {
-                    failed.push((session.pressure.slot.load(Ordering::Acquire), error.clone()));
-                }
+            if session.deadline().is_some_and(|at| now >= at) {
+                session.flush(now, false);
             }
             session.release_idle_capacity(now);
-        }
-        for (slot, error) in failed {
-            reactor.send(Control::JournalFailed(slot, error));
         }
     }
 }
@@ -1360,6 +1446,89 @@ mod tests {
     use std::io::{self, Read};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicU64, AtomicUsize};
+
+    /// A writer that answers ENOSPC while `full` is set and otherwise
+    /// accepts at most `max_write` bytes per call (short writes).
+    struct FlakyDisk {
+        written: Arc<Mutex<Vec<u8>>>,
+        full: Arc<std::sync::atomic::AtomicBool>,
+        max_write: usize,
+    }
+
+    impl Write for FlakyDisk {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.full.load(Ordering::SeqCst) {
+                return Err(io::Error::from_raw_os_error(28));
+            }
+            let n = bytes.len().min(self.max_write);
+            self.written.lock().unwrap().extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn flaky_journal(
+        max_write: usize,
+    ) -> (
+        JournalSession<FlakyDisk>,
+        Arc<Mutex<Vec<u8>>>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pressure = Arc::new(JournalBackpressure::default());
+        let disk = FlakyDisk {
+            written: Arc::clone(&written),
+            full: Arc::clone(&full),
+            max_write,
+        };
+        (JournalSession::new(disk, pressure), written, full)
+    }
+
+    /// A full disk used to end every Session whose journal flushed while it
+    /// was full (2026-11-11: live agents died mid-turn). The journal must
+    /// keep the bytes, back off, and write them all once space returns.
+    #[test]
+    fn a_full_disk_stalls_the_journal_without_losing_bytes() {
+        let (mut journal, written, full) = flaky_journal(3);
+        let start = Instant::now();
+        journal.append(b"before ", start);
+        assert!(journal.flush(start, false));
+        full.store(true, Ordering::SeqCst);
+        journal.append(b"during ", start);
+        assert!(!journal.flush(start, false));
+        assert!(journal.stall.is_some());
+        assert!(journal.unwritten_error().is_some());
+        // Backoff: no write attempt before the retry time.
+        assert_eq!(journal.deadline(), Some(start + JOURNAL_STALL_RETRY));
+        full.store(false, Ordering::SeqCst);
+        journal.append(b"after", start);
+        assert!(!journal.flush(start, false), "still inside the backoff");
+        assert!(journal.flush(start + JOURNAL_STALL_RETRY, false));
+        assert!(journal.stall.is_none());
+        assert_eq!(journal.deadline(), None);
+        assert_eq!(written.lock().unwrap().as_slice(), b"before during after");
+    }
+
+    #[test]
+    fn a_stalled_journal_keeps_the_newest_output_within_its_bound() {
+        let (mut journal, written, full) = flaky_journal(usize::MAX);
+        let now = Instant::now();
+        full.store(true, Ordering::SeqCst);
+        journal.append(b"x", now);
+        assert!(!journal.flush(now, false));
+        let chunk = vec![b'a'; JOURNAL_STALL_MAX_BYTES];
+        journal.append(&chunk, now);
+        journal.append(b"tail", now);
+        assert_eq!(journal.pending.len(), JOURNAL_STALL_MAX_BYTES);
+        assert!(journal.pending.ends_with(b"tail"));
+        assert_eq!(journal.stall.as_ref().unwrap().dropped_bytes, 5);
+        full.store(false, Ordering::SeqCst);
+        assert!(journal.flush(now, true));
+        assert!(written.lock().unwrap().ends_with(b"tail"));
+    }
 
     /// A slot is reused as soon as a Session ends, but its teardown retires
     /// the timer jobs later. The late `Remove` for the old Session must not
@@ -1558,19 +1727,12 @@ mod tests {
             .open(&path)
             .unwrap();
         let writer = RetainedOutputWriter::new(file, path.clone(), 0, 1 << 20, 1 << 20).unwrap();
-        let mut session = JournalSession {
-            writer,
-            pressure: Arc::new(JournalBackpressure::default()),
-            pending: Vec::new(),
-            first_pending_at: None,
-            last_chunk_at: Instant::now(),
-            error: None,
-        };
+        let mut session = JournalSession::new(writer, Arc::new(JournalBackpressure::default()));
         // A burst grows the batch buffer; flushing empties it but keeps
         // the capacity (the next batch reuses it while the burst lasts).
         session.pending.extend_from_slice(&[b'x'; 96 * 1024]);
         session.first_pending_at = Some(Instant::now());
-        session.flush();
+        assert!(session.flush(Instant::now(), false));
         assert!(session.pending.is_empty());
         assert!(session.pending.capacity() >= 96 * 1024);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 96 * 1024);
@@ -1584,7 +1746,7 @@ mod tests {
         session.pending.extend_from_slice(b"more");
         session.last_chunk_at = Instant::now();
         assert!(!session.release_idle_capacity(later));
-        session.flush();
+        assert!(session.flush(Instant::now(), false));
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 96 * 1024 + 4);
         let _ = reactor_handle_stub();
         let _ = UnixStream::pair();
