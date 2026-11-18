@@ -1,13 +1,12 @@
-"""A Session whose disk fills up ends cleanly instead of sticking forever.
+"""A Session whose disk fills up keeps running and recovers.
 
-When the output journal write fails (ENOSPC), the Host ends the Session. It
-must terminate and reap its child — a zombie still answers `kill(pid, 0)`,
-so an unreaped child kept the manifest `running` with no socket behind it,
-unremovable until the Host exited — and keep retrying the exited manifest,
-whose write fails for the same reason, until space returns. `unpeel rm`
-then removes the Session. Reproduces the operator's 2026-09-21 incident
-(three Sessions stuck `running` with `<defunct>` children after "No space
-left on device"). The home lives on a 4 MiB volume: an HFS+ disk image on
+When the output journal write fails (ENOSPC), the journal stalls and
+retries instead of ending the Session (2026-11-11: three Sessions died in
+the same second on a momentarily full disk). The child keeps running, the
+socket stays up, the manifest stays `running`, and once space returns the
+trace records the journal writing again with the OS reason. `unpeel rm`
+then removes the Session with no stray host left behind (the original
+2026-09-21 zombie incident's cleanup guarantee). The home lives on a 4 MiB volume: an HFS+ disk image on
 macOS, a tmpfs mount on Linux when passwordless sudo is available;
 otherwise the case is SKIPPED with a NOTE."""
 
@@ -222,13 +221,14 @@ def body(case):
     with open(go, "w") as handle:
         handle.write("go\n")
 
-    # The journal write fails on the flood; the Host ends the Session and
-    # reaps its child. A zombie would show STAT 'Z' here forever. Sample the
-    # whole way so a failure shows the sequence, not just the end state.
+    # The journal write fails on the flood. Since 2026-11-11 the journal
+    # stalls and retries instead of ending the Session: the child keeps
+    # running, the socket stays up, and the manifest stays running. Sample
+    # the whole way so a failure shows the sequence, not just the end state.
     timeline = []
     sock = home.path("app-sessions", session_id, "session.sock")
     began = time.monotonic()
-    while time.monotonic() - began < 40:
+    while time.monotonic() - began < 8:
         sample = (
             round(time.monotonic() - began, 1),
             (home.manifests().get(session_id) or {}).get("state"),
@@ -237,34 +237,37 @@ def body(case):
         )
         if not timeline or sample[1:] != timeline[-1][1:]:
             timeline.append(sample)
-        if sample[2] == "":
-            break
         time.sleep(0.2)
-    case.check("the child is terminated and reaped, not left a zombie", process_state(child) == "",
+    alive = process_state(child)
+    case.check("the child keeps running while the disk is full", alive != "" and not alive.startswith("Z"),
                f"pid {child} timeline (t, state, STAT, sock)={timeline}")
-    case.check("the core no longer hosts the Session", wait_until(lambda: not os.path.exists(sock), 10))
+    case.check("the core still hosts the Session", os.path.exists(sock), f"timeline={timeline}")
     state_while_full = (home.manifests().get(session_id) or {}).get("state")
-    case.check("the manifest is still running while the disk is full (the write cannot land)",
+    case.check("the manifest is still running while the disk is full",
                state_while_full == "running", f"{state_while_full} timeline={timeline}")
 
-    # Space returns; the retried write lands and the Session reads exited.
+    # Space returns; the stalled journal writes again and the Session lives on.
     for name in (filler, home.path("fill2")):
         try:
             os.remove(name)
         except OSError:
             pass
-    exited = wait_until(lambda: (home.manifests().get(session_id) or {}).get("state") == "exited", 20)
-    case.check("the exited manifest lands once space returns", exited,
-               str(home.manifests().get(session_id, {}).get("state")))
-    trace = ""
-    try:
-        with open(home.path("hooks", "trace.log")) as handle:
-            trace = handle.read()
-    except OSError:
-        pass
-    case.check("the trace names the retried publish", "published the exited manifest on attempt" in trace,
-               trace[-400:])
+
+    def trace_text():
+        try:
+            with open(home.path("hooks", "trace.log")) as handle:
+                return handle.read()
+        except OSError:
+            return ""
+
+    recovered = wait_until(lambda: "writing again after" in trace_text(), 20)
+    trace = trace_text()
+    case.check("the trace names the journal recovery", recovered, trace[-400:])
     case.check("the trace carries the OS reason", "No space left on device" in trace, trace[-400:])
+    state_after = (home.manifests().get(session_id) or {}).get("state")
+    case.check("the Session is still running once space returns",
+               state_after == "running" and os.path.exists(sock) and process_state(child) != "",
+               str(state_after))
 
     removed = run_cli(home, ["rm", session_id], timeout=45)
     case.check("rm removes the Session", removed.returncode == 0
