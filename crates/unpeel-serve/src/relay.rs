@@ -24,6 +24,11 @@ use crate::mobile::{MobileResizes, Request, SharedSnapshot};
 use crate::platform_adapter::PlatformAdapterHub;
 
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// Socket wait while a tunneled request is outstanding. Responses are sealed
+/// and sent only by the owner thread between socket reads, so this bounds
+/// how long a finished response can sit in the completion queue (it was the
+/// full 200 ms idle poll: every Link reply paid up to +200 ms, 2026-11-18).
+const DISPATCH_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Three unanswered 25-second pings means a half-open uplink should reconnect.
 const SOCKET_LIVENESS_TIMEOUT: Duration = Duration::from_secs(75);
 const DISPATCH_WORKERS: usize = 8;
@@ -79,6 +84,10 @@ struct DispatchPool {
     active_generation: Arc<AtomicU64>,
     /// Jobs submitted but not yet picked up by a worker.
     depth: Arc<AtomicUsize>,
+    /// Jobs submitted whose response the owner has not yet drained: counted
+    /// at submit, released by the owner when it drains the completion or by
+    /// the worker when it drops a stale job without one.
+    outstanding: Arc<AtomicUsize>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -102,6 +111,7 @@ impl DispatchPool {
         let job_receiver = Arc::new(Mutex::new(job_receiver));
         let active_generation = Arc::new(AtomicU64::new(0));
         let depth = Arc::new(AtomicUsize::new(0));
+        let outstanding = Arc::new(AtomicUsize::new(0));
         let mut workers = Vec::with_capacity(DISPATCH_WORKERS);
 
         for index in 0..DISPATCH_WORKERS {
@@ -109,6 +119,7 @@ impl DispatchPool {
             let completion_sender = completion_sender.clone();
             let active_generation = Arc::clone(&active_generation);
             let depth = Arc::clone(&depth);
+            let outstanding = Arc::clone(&outstanding);
             let snapshot = Arc::clone(&snapshot);
             let mark_read = mark_read.clone();
             let resizes = Arc::clone(&resizes);
@@ -136,6 +147,7 @@ impl DispatchPool {
                     if active_generation.load(Ordering::Acquire) != job.ticket.generation
                         || !owns_mobile_endpoint(expected_mobile_port)
                     {
+                        release_outstanding(&outstanding);
                         continue;
                     }
 
@@ -163,6 +175,7 @@ impl DispatchPool {
                     let (status, body) = dispatched
                         .unwrap_or_else(|_| (500, r#"{"error":"request handler failed"}"#.into()));
                     if active_generation.load(Ordering::Acquire) != job.ticket.generation {
+                        release_outstanding(&outstanding);
                         continue;
                     }
                     if completion_sender
@@ -188,6 +201,7 @@ impl DispatchPool {
             completions: Some(completion_receiver),
             active_generation,
             depth,
+            outstanding,
             workers,
         }
     }
@@ -212,6 +226,7 @@ impl DispatchPool {
         match sender.try_send(job) {
             Ok(()) => {
                 self.depth.fetch_add(1, Ordering::AcqRel);
+                self.outstanding.fetch_add(1, Ordering::AcqRel);
                 Ok(())
             }
             Err(TrySendError::Full(job)) => Err(SubmitError::Full(Box::new(job))),
@@ -220,11 +235,37 @@ impl DispatchPool {
     }
 
     fn try_completion(&self) -> Result<DispatchCompletion, TryRecvError> {
-        self.completions
+        let completion = self
+            .completions
             .as_ref()
             .expect("dispatch pool is active")
-            .try_recv()
+            .try_recv();
+        if completion.is_ok() {
+            release_outstanding(&self.outstanding);
+        }
+        completion
     }
+
+    /// How long the owner may block on the socket before draining again.
+    fn socket_poll_interval(&self) -> Duration {
+        poll_interval_for(self.outstanding.load(Ordering::Acquire))
+    }
+}
+
+fn poll_interval_for(outstanding: usize) -> Duration {
+    if outstanding > 0 {
+        DISPATCH_POLL_INTERVAL
+    } else {
+        SOCKET_POLL_INTERVAL
+    }
+}
+
+/// Saturating release: a generation reset can never drive the count below
+/// zero and pin the owner on the short poll.
+fn release_outstanding(outstanding: &AtomicUsize) {
+    let _ = outstanding.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+        value.checked_sub(1)
+    });
 }
 
 impl Drop for DispatchPool {
@@ -645,7 +686,7 @@ fn run_once(
                 return Err("relay DO path stopped answering heartbeats".into());
             }
         }
-        let frame = match socket.receive_timeout_cancellable(SOCKET_POLL_INTERVAL, || {
+        let frame = match socket.receive_timeout_cancellable(dispatch_pool.socket_poll_interval(), || {
             stop.load(Ordering::Acquire)
                 || !owns_mobile_endpoint(expected_mobile_port)
                 || !unpeel_core::license::relay_entitlement_is_allowed(&mac_id, &entitlement)
@@ -986,6 +1027,20 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outstanding_requests_shorten_the_socket_wait() {
+        assert_eq!(poll_interval_for(0), SOCKET_POLL_INTERVAL);
+        assert_eq!(poll_interval_for(1), DISPATCH_POLL_INTERVAL);
+        assert!(DISPATCH_POLL_INTERVAL <= Duration::from_millis(20));
+
+        let outstanding = AtomicUsize::new(1);
+        release_outstanding(&outstanding);
+        assert_eq!(outstanding.load(Ordering::Acquire), 0);
+        // A stray extra release never wraps and pins the short poll.
+        release_outstanding(&outstanding);
+        assert_eq!(outstanding.load(Ordering::Acquire), 0);
+    }
 
     #[test]
     fn token_rotation_keeps_the_device_set_and_changes_only_hashes() {
