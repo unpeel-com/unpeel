@@ -2072,6 +2072,7 @@ enum RefreshDiagnostics {
     private static let fileURL = FileManager.default
         .urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("refresh-diag.log")
+    private static let maxBytes: UInt64 = 2 * 1024 * 1024
 
     static func log(_ message: String) {
         #if DEBUG
@@ -2080,7 +2081,17 @@ enum RefreshDiagnostics {
         print(line, terminator: "")
         if let data = line.data(using: .utf8) {
             if let handle = try? FileHandle(forWritingTo: fileURL) {
-                _ = try? handle.seekToEnd()
+                let size = (try? handle.seekToEnd()) ?? 0
+                if size >= maxBytes {
+                    // Keep one previous generation: the log stays small
+                    // enough for `devicectl device copy from` (20 MB cap).
+                    try? handle.close()
+                    let previous = fileURL.appendingPathExtension("1")
+                    try? FileManager.default.removeItem(at: previous)
+                    try? FileManager.default.moveItem(at: fileURL, to: previous)
+                    try? data.write(to: fileURL)
+                    return
+                }
                 try? handle.write(contentsOf: data)
                 try? handle.close()
             } else {
