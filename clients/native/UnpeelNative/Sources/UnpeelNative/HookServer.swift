@@ -119,6 +119,43 @@ final class HookServer: @unchecked Sendable {
         _ reply: @escaping @Sendable (Int, String) -> Void
     ) -> Void)?
 
+    /// Link-only registrations for sibling workspace workers: bearer → that
+    /// workspace's UNPEEL_HOME. These callers may invoke nothing but
+    /// `link.entitlement.refresh`, and the refresh commits into their home.
+    private var storedWorkspaceLinkTokens: [String: URL] = [:]
+    func setWorkspaceLinkToken(_ token: String, home: URL) {
+        platformAdapterTokenLock.lock()
+        storedWorkspaceLinkTokens[token] = home
+        platformAdapterTokenLock.unlock()
+    }
+    func removeWorkspaceLinkToken(_ token: String) {
+        platformAdapterTokenLock.lock()
+        storedWorkspaceLinkTokens.removeValue(forKey: token)
+        platformAdapterTokenLock.unlock()
+    }
+    func removeAllWorkspaceLinkTokens() {
+        platformAdapterTokenLock.lock()
+        storedWorkspaceLinkTokens.removeAll()
+        platformAdapterTokenLock.unlock()
+    }
+    /// The sibling home whose Link bearer the header carries, if any.
+    func workspaceLinkHome(forAuthorization header: String?) -> URL? {
+        platformAdapterTokenLock.lock()
+        let tokens = storedWorkspaceLinkTokens
+        platformAdapterTokenLock.unlock()
+        var match: URL?
+        for (token, home) in tokens
+        where Self.platformAdapterAuthorizationMatches(header, token: token) {
+            match = home
+        }
+        return match
+    }
+    var workspaceLinkRefreshHandler: (@Sendable (
+        _ macID: String,
+        _ home: URL,
+        _ reply: @escaping @Sendable (Int, String) -> Void
+    ) -> Void)?
+
     /// Handler for `/state-changed`: another Unpeel wrote shared state and
     /// wants this one to re-read it now. Unauthenticated by design — it
     /// carries no data and only ever costs a rescan, exactly like the hook
@@ -352,6 +389,32 @@ final class HookServer: @unchecked Sendable {
         }
 
         if path == "/_unpeel/platform-adapter/call" {
+            if !Self.platformAdapterAuthorizationMatches(
+                authorizationHeader,
+                token: platformAdapterToken
+            ), let home = workspaceLinkHome(forAuthorization: authorizationHeader) {
+                guard case let .success(.refreshLinkEntitlement(macID)) =
+                        Self.platformAdapterCall(from: body)
+                else {
+                    respond(fd, status: 501, body: #"{"error":"platform operation is not supported"}"#)
+                    return
+                }
+                guard let handler = workspaceLinkRefreshHandler else {
+                    respond(fd, status: 503, body: #"{"error":"adapter unavailable"}"#)
+                    return
+                }
+                let done = DispatchSemaphore(value: 0)
+                let box = ResultBox()
+                handler(macID, home) { status, body in
+                    box.set((status, body))
+                    done.signal()
+                }
+                _ = done.wait(timeout: .now() + 18)
+                let (status, responseBody) = box.get()
+                    ?? (504, #"{"error":"platform adapter timed out"}"#)
+                respond(fd, status: status, body: responseBody)
+                return
+            }
             guard Self.platformAdapterAuthorizationMatches(
                 authorizationHeader,
                 token: platformAdapterToken

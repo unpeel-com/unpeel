@@ -70,6 +70,15 @@ Core pieces (`UnpeelWorkspaceRegistry.swift`):
 - **Single-updater rule**: `sparkleCanStart` requires the default instance
   (`UNPEEL_HOME` unset). Additional workspaces pick up an installed update on
   their next relaunch.
+- **Link for every workspace**: each workspace has its own Host id and
+  30-day Link entitlement (`<home>/mobile/relay-entitlement.json`), but the
+  license key lives only in the default instance's Keychain. The default
+  instance registers a Link-only platform adapter (`link.entitlement.refresh`,
+  its own bearer) with every registered sibling worker
+  (`HostServiceManager.syncWorkspaceLinkAdapters`, re-synced every 30 s), and
+  the refresh commits into that sibling's home. A sibling bearer can call
+  nothing else. Turning Link off in the default instance suppresses every
+  sibling home too.
 - **Scoped reap**: `RemoteControlManager.reapOrphanedServers` reads this
   home's `remote.json` (`pid` + `pid_started_at`, written by
   `unpeel-host __remote__`) and SIGTERMs only the identity-verified pid —

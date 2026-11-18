@@ -59,6 +59,12 @@ final class HostServiceManager: ObservableObject {
     private var lastLaunchAttemptAt: Date?
     private var platformAdapterHandle: unpeel_native_bridge_platform_adapter_handle_t?
     private weak var platformCallbackServer: HookServer?
+    /// Link-only adapters for sibling workspace workers, keyed by home path.
+    private var workspaceLinkAdapters: [String: (
+        handle: unpeel_native_bridge_platform_adapter_handle_t,
+        token: String
+    )] = [:]
+    private var workspaceLinkSyncTimer: Timer?
     private static let relaunchCooldown: TimeInterval = 5
 
     init() {}
@@ -180,11 +186,87 @@ final class HostServiceManager: ObservableObject {
             // reconnecting bridge first, then mint/register one matching
             // token for the new callback endpoint. Repeated calls for the
             // same live listener remain idempotent.
-            guard platformCallbackServer !== server else { return }
+            guard platformCallbackServer !== server else {
+                syncWorkspaceLinkAdapters()
+                return
+            }
             stopPlatformAdapter()
         }
         let token = Self.platformAdapterToken()
         server.platformAdapterToken = token
+        guard let handle = Self.startAdapterClient(
+            home: LaunchConfig.unpeelDir,
+            port: server.port,
+            token: token,
+            capabilities: [
+                "approval.present",
+                "app.open-in-editor",
+                "artifact.thumbnail",
+                "computer.status",
+                "controller.transport.host-owned",
+                "link.entitlement.refresh",
+                "mobile.e2e-key.reconcile",
+                "notification.deliver",
+                "overlay.snapshot",
+                "overlay.project-color.set",
+                "push.register",
+                "relay.credentials.recover",
+                "session.notify_when_done.set",
+            ]
+        ) else {
+            server.platformAdapterToken = nil
+            return
+        }
+        platformAdapterHandle = handle
+        platformCallbackServer = server
+        syncWorkspaceLinkAdapters()
+        workspaceLinkSyncTimer?.invalidate()
+        // The workspace registry is shared with other instances and the CLI;
+        // a slow poll keeps the sibling set current without a watcher.
+        workspaceLinkSyncTimer = Timer.scheduledTimer(
+            withTimeInterval: 30,
+            repeats: true
+        ) { [weak self] _ in
+            Task { @MainActor in self?.syncWorkspaceLinkAdapters() }
+        }
+    }
+
+    /// Sibling workspaces shown in this window have their own workers, Host
+    /// ids, and Link entitlements, but only this instance holds the license
+    /// key. Give each one a Link-only adapter so its worker can renew; the
+    /// refresh commits into that workspace's own home (2026-11-18: sibling
+    /// workspaces silently lost Link when their 30-day bearer expired).
+    func syncWorkspaceLinkAdapters() {
+        guard let server = platformCallbackServer, server.port > 0 else { return }
+        let wanted = Set(RelayUplinkManager.siblingWorkspaceHomes().map(\.path))
+        for (path, adapter) in workspaceLinkAdapters where !wanted.contains(path) {
+            Self.stopAdapterClient(adapter.handle)
+            server.removeWorkspaceLinkToken(adapter.token)
+            workspaceLinkAdapters.removeValue(forKey: path)
+        }
+        for path in wanted where workspaceLinkAdapters[path] == nil {
+            let home = URL(fileURLWithPath: path)
+            let token = Self.platformAdapterToken()
+            server.setWorkspaceLinkToken(token, home: home)
+            guard let handle = Self.startAdapterClient(
+                home: home,
+                port: server.port,
+                token: token,
+                capabilities: ["link.entitlement.refresh"]
+            ) else {
+                server.removeWorkspaceLinkToken(token)
+                continue
+            }
+            workspaceLinkAdapters[path] = (handle, token)
+        }
+    }
+
+    private static func startAdapterClient(
+        home: URL,
+        port: UInt16,
+        token: String,
+        capabilities: [String]
+    ) -> unpeel_native_bridge_platform_adapter_handle_t? {
         struct Config: Encodable {
             let unpeelHome: String
             let instanceID: String
@@ -195,30 +277,15 @@ final class HostServiceManager: ObservableObject {
         let config: Data
         do {
             config = try JSONEncoder().encode(Config(
-                unpeelHome: LaunchConfig.unpeelDir.standardizedFileURL.path,
+                unpeelHome: home.standardizedFileURL.path,
                 instanceID: "native-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)",
-                callbackPort: server.port,
+                callbackPort: port,
                 callbackToken: token,
-                capabilities: [
-                    "approval.present",
-                    "app.open-in-editor",
-                    "artifact.thumbnail",
-                    "computer.status",
-                    "controller.transport.host-owned",
-                    "link.entitlement.refresh",
-                    "mobile.e2e-key.reconcile",
-                    "notification.deliver",
-                    "overlay.snapshot",
-                    "overlay.project-color.set",
-                    "push.register",
-                    "relay.credentials.recover",
-                    "session.notify_when_done.set",
-                ]
+                capabilities: capabilities
             ))
         } catch {
-            server.platformAdapterToken = nil
             NSLog("[UnpeelNative] Host platform adapter config failed: %@", error.localizedDescription)
-            return
+            return nil
         }
 
         var handle: unpeel_native_bridge_platform_adapter_handle_t = 0
@@ -233,15 +300,28 @@ final class HostServiceManager: ObservableObject {
                 &outputLength
             )
         }
-        let output = Self.takeBridgeOutput(outputPointer, length: outputLength)
+        let output = takeBridgeOutput(outputPointer, length: outputLength)
         guard result == UNPEEL_NATIVE_BRIDGE_OK, handle != 0 else {
-            server.platformAdapterToken = nil
             let message = String(data: output, encoding: .utf8) ?? "unknown bridge error"
-            NSLog("[UnpeelNative] Host platform adapter failed: %@", message)
-            return
+            NSLog("[UnpeelNative] Host platform adapter failed for %@: %@", home.path, message)
+            return nil
         }
-        platformAdapterHandle = handle
-        platformCallbackServer = server
+        return handle
+    }
+
+    private static func stopAdapterClient(_ handle: unpeel_native_bridge_platform_adapter_handle_t) {
+        var outputPointer: UnsafeMutablePointer<UInt8>?
+        var outputLength = 0
+        let result = unpeel_native_bridge_platform_adapter_stop(
+            handle,
+            &outputPointer,
+            &outputLength
+        )
+        let output = takeBridgeOutput(outputPointer, length: outputLength)
+        if result != UNPEEL_NATIVE_BRIDGE_OK {
+            let message = String(data: output, encoding: .utf8) ?? "unknown bridge error"
+            NSLog("[UnpeelNative] Host platform adapter stop failed: %@", message)
+        }
     }
 
     // MARK: - Service state (launch probe + Local connection)
@@ -294,22 +374,18 @@ final class HostServiceManager: ObservableObject {
     }
 
     func stopPlatformAdapter() {
+        workspaceLinkSyncTimer?.invalidate()
+        workspaceLinkSyncTimer = nil
+        for adapter in workspaceLinkAdapters.values {
+            Self.stopAdapterClient(adapter.handle)
+        }
+        workspaceLinkAdapters.removeAll()
+        platformCallbackServer?.removeAllWorkspaceLinkTokens()
         platformCallbackServer?.platformAdapterToken = nil
         platformCallbackServer = nil
         guard let handle = platformAdapterHandle else { return }
         platformAdapterHandle = nil
-        var outputPointer: UnsafeMutablePointer<UInt8>?
-        var outputLength = 0
-        let result = unpeel_native_bridge_platform_adapter_stop(
-            handle,
-            &outputPointer,
-            &outputLength
-        )
-        let output = Self.takeBridgeOutput(outputPointer, length: outputLength)
-        if result != UNPEEL_NATIVE_BRIDGE_OK {
-            let message = String(data: output, encoding: .utf8) ?? "unknown bridge error"
-            NSLog("[UnpeelNative] Host platform adapter stop failed: %@", message)
-        }
+        Self.stopAdapterClient(handle)
     }
 
     nonisolated static func platformAdapterToken() -> String {

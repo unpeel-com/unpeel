@@ -370,6 +370,33 @@ final class RelayUplinkManager: ObservableObject {
 
     private init() {}
 
+    nonisolated static func isOwnHome(_ home: URL) -> Bool {
+        UnpeelWorkspaceRegistry.normalizePath(home.path)
+            == UnpeelWorkspaceRegistry.normalizePath(LaunchConfig.unpeelDir.path)
+    }
+
+    /// Registered workspace homes other than this instance's own. Only the
+    /// default instance renews siblings; a workspace instance serves its own.
+    nonisolated static func siblingWorkspaceHomes() -> [URL] {
+        guard UnpeelWorkspaceContext.isDefaultInstance else { return [] }
+        var seen = Set<String>()
+        return UnpeelWorkspaceRegistry.load().compactMap { record in
+            let path = UnpeelWorkspaceRegistry.normalizePath(record.home)
+            let home = URL(fileURLWithPath: path)
+            guard !isOwnHome(home), seen.insert(path).inserted else { return nil }
+            return home
+        }
+    }
+
+    private static func ownHomeIsUserDisabled() -> Bool {
+        do {
+            return try LinkAuthorityStore.suppression(home: LaunchConfig.unpeelDir)?
+                .reason == .userDisabled
+        } catch {
+            return true
+        }
+    }
+
     /// Re-read the shared authority after a Settings change. The worker
     /// owns the live uplink; this only refreshes what the app may show.
     func refresh() {
@@ -387,6 +414,15 @@ final class RelayUplinkManager: ObservableObject {
             )
             if let warning = outcome.cacheRemovalError {
                 relayTrace("cache removal after durable deactivation failed: \(warning)")
+            }
+            // Sibling workspaces renewed by this instance hold their own
+            // 30-day bearers; turning Link off must stop their uplinks too.
+            for home in Self.siblingWorkspaceHomes() {
+                do {
+                    _ = try LinkAuthorityStore.suppress(home: home, reason: .userDisabled)
+                } catch {
+                    relayTrace("workspace Link deactivation failed for \(home.path): \(error.localizedDescription)")
+                }
             }
             status = .needsLicense
             return nil
@@ -416,7 +452,28 @@ final class RelayUplinkManager: ObservableObject {
     /// close the live socket, publish the shared deny marker, then invalidate
     /// the cached bearer. A late rejection must not weaken a user-disabled
     /// marker written while its request was in flight.
-    private func persistAuthorizationRejection(message: String) -> String? {
+    private func persistAuthorizationRejection(
+        message: String,
+        home: URL = LaunchConfig.unpeelDir
+    ) -> String? {
+        guard Self.isOwnHome(home) else {
+            // A sibling workspace's rejection is that workspace's authority
+            // only; this instance's status and in-memory deny stay as they are.
+            do {
+                let outcome = try LinkAuthorityStore.suppress(
+                    home: home,
+                    reason: .authorizationRejected
+                )
+                if let warning = outcome.cacheRemovalError {
+                    relayTrace("workspace cache removal after rejection failed: \(warning)")
+                }
+                relayTrace("workspace Link rejected for \(home.path): \(message)")
+                return nil
+            } catch {
+                relayTrace("workspace Link rejection not persisted for \(home.path): \(error.localizedDescription)")
+                return error.localizedDescription
+            }
+        }
         do {
             let outcome = try LinkAuthorityStore.suppress(
                 home: LaunchConfig.unpeelDir,
@@ -506,13 +563,19 @@ final class RelayUplinkManager: ObservableObject {
     /// from Keychain, performs the service request, and commits through the
     /// existing shared authority transaction. The bearer and license key are
     /// never returned over the platform callback.
-    func refreshPlatformEntitlement(macID: String) async -> Bool {
-        guard let entitlement = await currentEntitlement(macID: macID) else {
+    ///
+    /// `home` is the requesting worker's UNPEEL_HOME. The default instance
+    /// also renews every sibling workspace it shows in its window (each has
+    /// its own Host id, entitlement cache, and authority marker); nil means
+    /// this instance's own home.
+    func refreshPlatformEntitlement(macID: String, home: URL? = nil) async -> Bool {
+        let home = home ?? LaunchConfig.unpeelDir
+        guard let entitlement = await currentEntitlement(macID: macID, home: home) else {
             return false
         }
         let now = Int64(Date().timeIntervalSince1970)
         if let local = try? LinkAuthorityStore.localState(
-            home: LaunchConfig.unpeelDir,
+            home: home,
             macID: macID
         ), local.suppression == nil,
            let cached = local.cached,
@@ -539,7 +602,7 @@ final class RelayUplinkManager: ObservableObject {
                         macID: macID
                     ),
                     expectedSuppressionGeneration: nil,
-                    home: LaunchConfig.unpeelDir
+                    home: home
                 )
                 return true
             } catch {
@@ -566,25 +629,40 @@ final class RelayUplinkManager: ObservableObject {
     /// Cached entitlement while >7 days of validity remain; otherwise a
     /// fresh one from unpeel.com using the stored license key. Nil (with
     /// status set) when there's no license or the server refuses.
-    private func currentEntitlement(macID: String) async -> String? {
+    private func currentEntitlement(
+        macID: String,
+        home: URL = LaunchConfig.unpeelDir
+    ) async -> String? {
         guard !authoritySuppressedInMemory else { return nil }
+        let isOwnHome = Self.isOwnHome(home)
         let now = Int64(Date().timeIntervalSince1970)
         let local: LinkAuthorityStore.LocalState
         do {
             local = try LinkAuthorityStore.localState(
-                home: LaunchConfig.unpeelDir,
+                home: home,
                 macID: macID
             )
         } catch {
             // Unreadable/malformed durable deny is deny, never absence.
-            authoritySuppressedInMemory = true
-            status = .error("Link authority state is unreadable")
+            if isOwnHome {
+                authoritySuppressedInMemory = true
+                status = .error("Link authority state is unreadable")
+            } else {
+                relayTrace("workspace Link authority unreadable at \(home.path)")
+            }
             return nil
         }
         if let suppression = local.suppression,
            suppression.reason == .userDisabled {
-            authoritySuppressedInMemory = true
-            status = .needsLicense
+            if isOwnHome {
+                authoritySuppressedInMemory = true
+                status = .needsLicense
+            }
+            return nil
+        }
+        // A sibling workspace rides this instance's license, so a user
+        // disable of this instance's Link turns the siblings off too.
+        if !isOwnHome, Self.ownHomeIsUserDisabled() {
             return nil
         }
 
@@ -629,9 +707,10 @@ final class RelayUplinkManager: ObservableObject {
                     _ = persistAuthorizationRejection(
                         message: http.statusCode == 402
                             ? "Remote access requires Unpeel Link"
-                            : "Could not authorize remote access (HTTP \(http.statusCode))"
+                            : "Could not authorize remote access (HTTP \(http.statusCode))",
+                        home: home
                     )
-                    }
+                }
                 return nil
             }
             let issued = try JSONDecoder().decode(EntitlementResponse.self, from: data)
@@ -647,12 +726,16 @@ final class RelayUplinkManager: ObservableObject {
             try LinkAuthorityStore.commit(
                 cached,
                 expectedSuppressionGeneration: local.suppression?.generation,
-                home: LaunchConfig.unpeelDir
+                home: home
             )
-            authoritySuppressedInMemory = false
+            if isOwnHome { authoritySuppressedInMemory = false }
             return issued.entitlement
         } catch {
-            status = .error("Could not reach unpeel.com for remote access")
+            if isOwnHome {
+                status = .error("Could not reach unpeel.com for remote access")
+            } else {
+                relayTrace("workspace Link refresh failed for \(home.path): \(error.localizedDescription)")
+            }
             return nil
         }
     }

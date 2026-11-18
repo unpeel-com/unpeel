@@ -2781,6 +2781,15 @@ final class UnpeelStore: ObservableObject {
 
     func attachHookServer(_ server: HookServer) {
         hookServer = server
+        server.workspaceLinkRefreshHandler = { macID, home, reply in
+            Task { @MainActor in
+                let available = await RelayUplinkManager.shared
+                    .refreshPlatformEntitlement(macID: macID, home: home)
+                reply(200, available
+                    ? #"{"available":true}"#
+                    : #"{"available":false}"#)
+            }
+        }
         server.platformAdapterHandler = { [weak self] body, reply in
             Task { @MainActor in
                 guard let self else {
