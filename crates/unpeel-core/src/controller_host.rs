@@ -2359,6 +2359,14 @@ fn output(request: &ControllerRequest, cancelled: &AtomicBool) -> (u16, Value) {
             std::thread::sleep(Duration::from_millis(OUTPUT_WAIT_POLL_MS));
         }
     }
+    // A fresh read from a Controller that asks for it starts from the
+    // Host's resident VT (screen, scrollback, modes, cursor) instead of a
+    // raw byte tail, which for a repaint-heavy TUI holds little history.
+    if offset.is_none() && query_flag(request, "snapshot") {
+        if let Some(baseline) = output_snapshot_baseline(session_id, limit) {
+            return (200, baseline.into_body(session_id));
+        }
+    }
     let chunk = match session_host::read_output_chunk(session_id, offset, Some(limit), Some(limit))
     {
         Ok(chunk) => chunk,
@@ -2389,6 +2397,99 @@ fn output(request: &ControllerRequest, cancelled: &AtomicBool) -> (u16, Value) {
         }
     }
     (200, body)
+}
+
+fn query_flag(request: &ControllerRequest, name: &str) -> bool {
+    request
+        .query
+        .get(name)
+        .is_some_and(|value| matches!(value.trim(), "1" | "true"))
+}
+
+/// How long a fresh snapshot read waits for the journal writer to reach the
+/// snapshot's offset. The PTY core batches journal writes, so the resident
+/// VT can be a flush interval ahead of `output.bin`.
+const SNAPSHOT_JOURNAL_CATCH_UP: Duration = Duration::from_millis(250);
+
+/// The `session.output.snapshot` baseline of a fresh `session.output.read`:
+/// the Host's resident VT rendered at `journal_offset`, followed by the
+/// journal bytes from that offset that still fit the page budget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSnapshotBaseline {
+    pub journal_offset: u64,
+    pub cols: u16,
+    pub rows: u16,
+    pub vt: Vec<u8>,
+    pub data: Vec<u8>,
+}
+
+impl OutputSnapshotBaseline {
+    pub fn next_offset(&self) -> u64 {
+        self.journal_offset + self.data.len() as u64
+    }
+
+    /// The additive wire shape: `offset`/`nextOffset`/`dataBase64` keep the
+    /// journal meaning (data starts at the snapshot's offset), and
+    /// `baselineBase64` is the VT the client feeds into a reset terminal
+    /// before `dataBase64`. Only clients that sent `snapshot=1` see it.
+    pub fn into_body(self, session_id: &str) -> Value {
+        let engine = &base64::engine::general_purpose::STANDARD;
+        json!({
+            "sessionID": session_id,
+            "offset": self.journal_offset,
+            "nextOffset": self.next_offset(),
+            "dataBase64": engine.encode(&self.data),
+            "truncated": true,
+            "capturedAtUnixMs": crate::state::current_timestamp_ms(),
+            "snapshot": true,
+            "baselineBase64": engine.encode(&self.vt),
+            "baselineCols": self.cols,
+            "baselineRows": self.rows,
+        })
+    }
+}
+
+/// Render the Session's resident VT as a replay baseline that fits `limit`
+/// bytes together with the journal bytes after it. `None` means "serve the
+/// raw tail": the Session is not running, its Host predates snapshots, the
+/// snapshot is larger than the page budget, or retention already passed the
+/// snapshot's offset so it cannot be joined to the journal.
+pub fn output_snapshot_baseline(session_id: &str, limit: usize) -> Option<OutputSnapshotBaseline> {
+    let running = session_host::load_manifest(session_id)
+        .is_some_and(|manifest| manifest.state == HostedSessionState::Running);
+    if !running {
+        return None;
+    }
+    let (journal_offset, vt) = session_host::request_terminal_snapshot_vt(session_id).ok()?;
+    if vt.bytes.is_empty() || vt.bytes.len() >= limit {
+        return None;
+    }
+    let deadline = Instant::now() + SNAPSHOT_JOURNAL_CATCH_UP;
+    while std::fs::metadata(session_host::output_path(session_id))
+        .map(|metadata| metadata.len())
+        .unwrap_or(0)
+        < journal_offset
+    {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(OUTPUT_WAIT_POLL_MS));
+    }
+    let remaining = limit - vt.bytes.len();
+    let chunk =
+        session_host::read_output_chunk(session_id, Some(journal_offset), Some(remaining), None)
+            .ok()?;
+    let start = chunk.next_offset.saturating_sub(chunk.data.len() as u64);
+    if start != journal_offset {
+        return None;
+    }
+    Some(OutputSnapshotBaseline {
+        journal_offset,
+        cols: vt.cols,
+        rows: vt.rows,
+        vt: vt.bytes,
+        data: chunk.data,
+    })
 }
 
 /// A Controller may organize a Session it just created (create receipt →

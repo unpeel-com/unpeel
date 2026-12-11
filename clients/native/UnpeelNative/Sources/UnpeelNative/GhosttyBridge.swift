@@ -50,6 +50,15 @@ protocol GhosttyTerminalPaneDelegate: AnyObject {
 @MainActor
 private final class PathDraggableTerminalView: TerminalView, NSDraggingSource {
     var pathAtCell: ((_ row: Int, _ column: Int, _ rowText: String) -> String?)?
+    /// Offered every wheel event before Ghostty sees it; `true` consumes it.
+    /// Ghostty's view never forwards wheel events to its superview, so a
+    /// container that needs them (the phone letterbox) must claim them here.
+    var scrollWheelInterceptor: ((NSEvent) -> Bool)?
+
+    override func scrollWheel(with event: NSEvent) {
+        if scrollWheelInterceptor?(event) == true { return }
+        super.scrollWheel(with: event)
+    }
 
     private struct Candidate {
         let path: String
@@ -216,6 +225,11 @@ final class GhosttyTerminalPane: NSView {
     /// True while Ghostty reports the viewport above the scrollback tail.
     private var scrolledUpInScrollback = false
 
+    /// Set by the container hosting this pane while a phone grid overflows
+    /// it: gets each wheel event first (with whether Ghostty is scrolled into
+    /// history) and returns `true` when it panned the letterbox instead.
+    var letterboxScrollHandler: ((NSEvent, _ scrolledUpInScrollback: Bool) -> Bool)?
+
     // MARK: - Full-screen TUI "jump to bottom" hint
 
     /// Claude Code's TUI keeps its own virtual scroll (drawn in the primary
@@ -370,6 +384,10 @@ final class GhosttyTerminalPane: NSView {
 
         super.init(frame: .zero)
 
+        terminalView.scrollWheelInterceptor = { [weak self] event in
+            guard let self, let handler = self.letterboxScrollHandler else { return false }
+            return handler(event, self.scrolledUpInScrollback)
+        }
         terminalView.pathAtCell = { [weak self] row, column, rowText in
             self?.draggablePath(atScreenRow: row, column: column, rowText: rowText)
         }

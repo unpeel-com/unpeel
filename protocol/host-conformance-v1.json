@@ -54,6 +54,31 @@
       }
     },
     {
+      "id": "output.snapshot.missing-session",
+      "method": "GET",
+      "path": "/mobile/output",
+      "query": {
+        "snapshot": "1"
+      },
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "output.snapshot.falls-back-to-tail",
+      "method": "GET",
+      "path": "/mobile/output",
+      "query": {
+        "session_id": "conformance-session",
+        "snapshot": "1"
+      },
+      "expected": {
+        "native": 200,
+        "tui": 200
+      }
+    },
+    {
       "id": "metrics.missing-session",
       "method": "GET",
       "path": "/mobile/metrics",

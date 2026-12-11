@@ -833,7 +833,7 @@ struct TerminalHostView: NSViewRepresentable {
 
         /// Vertical scroll position while a phone screen overflows the window
         /// (0 = bottom/prompt pinned; `letterboxOverflow` = top revealed).
-        /// Adjusted by `scrollWheel`; reset when the override changes.
+        /// Adjusted by `consumeLetterboxScroll`; reset when the override changes.
         private var scrollOffset: CGFloat = 0
         private var letterboxOverflow: CGFloat = 0
 
@@ -868,24 +868,40 @@ struct TerminalHostView: NSViewRepresentable {
         /// Removes any currently-hosted pane. The pane stays alive in the
         /// surface cache.
         func detachHostedPane() {
-            for sub in subviews where sub is GhosttyTerminalPane {
-                sub.removeFromSuperview()
+            for case let pane as GhosttyTerminalPane in subviews {
+                pane.letterboxScrollHandler = nil
+                pane.removeFromSuperview()
             }
         }
 
-        /// Vertical wheel scroll while a phone screen overflows the window.
-        /// Best-effort: a full-screen TUI usually leaves vertical wheel events
-        /// unconsumed, so they bubble up here; when it doesn't, the bottom
-        /// stays pinned (the live prompt), which is the important part.
-        override func scrollWheel(with event: NSEvent) {
-            guard letterboxOverflow > 0 else {
-                super.scrollWheel(with: event)
-                return
+        /// Wheel events while a phone grid overflows the window. Ghostty's
+        /// view never forwards them to its superview, so the pane offers each
+        /// one here first (`letterboxScrollHandler`). Scrolling toward history
+        /// first reveals the clipped top of the grid, then scrolls Ghostty's
+        /// scrollback; scrolling back returns through the scrollback to the
+        /// live screen, then re-pins the bottom (the prompt).
+        fileprivate func consumeLetterboxScroll(
+            _ event: NSEvent,
+            scrolledUpInScrollback: Bool
+        ) -> Bool {
+            guard letterboxOverflow > 0, event.scrollingDeltaY != 0 else { return false }
+            // Positive deltaY moves content down: reveal what is above.
+            let towardTop = event.scrollingDeltaY > 0
+            if towardTop {
+                guard scrollOffset < letterboxOverflow else { return false }
+            } else {
+                guard !scrolledUpInScrollback, scrollOffset > 0 else { return false }
             }
-            let next = scrollOffset - event.scrollingDeltaY
-            scrollOffset = min(max(next, 0), letterboxOverflow)
+            // Line-based wheels report a few lines per notch, trackpads points.
+            let points = event.hasPreciseScrollingDeltas
+                ? event.scrollingDeltaY
+                : event.scrollingDeltaY * Self.wheelLineHeight
+            scrollOffset = min(max(scrollOffset + points, 0), letterboxOverflow)
             layoutAttachedPane()
+            return true
         }
+
+        private static let wheelLineHeight: CGFloat = 16
 
         // The pane is framed manually, never with AutoLayout. A fixed-size
         // letterbox constraint exerts outward pressure on this container:
@@ -909,6 +925,12 @@ struct TerminalHostView: NSViewRepresentable {
         /// PTY follows on its own.
         private func layoutAttachedPane() {
             guard let pane = attachedPane else { return }
+            pane.letterboxScrollHandler = { [weak self, weak pane] event, scrolledUp in
+                // A pane moved to another host keeps this closure until that
+                // host lays it out; never pan a letterbox it has left.
+                guard let self, let pane, self.hosts(pane) else { return false }
+                return self.consumeLetterboxScroll(event, scrolledUpInScrollback: scrolledUp)
+            }
             guard let target = phoneResize.flatMap({
                 pane.letterboxSize(cols: $0.cols, rows: $0.rows)
             }) else {

@@ -395,6 +395,10 @@ fn remote_scope_process_uses_only_host_state() {
     assert_eq!(
         commands,
         [
+            // The fresh output read asks the Host for its VT baseline
+            // (`session.output.snapshot`); this socket does not answer, so
+            // the raw tail follows.
+            serde_json::json!({ "type": "snapshot" }),
             serde_json::json!({ "type": "write", "data": "remote only" }),
             serde_json::json!({ "type": "resize", "cols": 80, "rows": 24 }),
         ]

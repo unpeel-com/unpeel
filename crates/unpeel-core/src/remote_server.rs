@@ -3593,6 +3593,39 @@ mod tests {
         sh::cleanup_session_artifacts(&session_id).expect("cleanup");
     }
 
+    /// `session.output.snapshot`: the polled `/mobile/output` read joins the
+    /// same resident-VT baseline to the journal at the snapshot's offset, and
+    /// refuses (raw-tail fallback) when the page budget cannot hold it.
+    #[cfg(unix)]
+    #[test]
+    fn polled_output_snapshot_joins_the_journal_at_its_offset() {
+        use crate::session_host as sh;
+        let session_id = format!("remote-poll-base-{}", std::process::id());
+        sh::save_manifest(&running_ws_test_manifest(&session_id)).expect("save manifest");
+        std::fs::write(sh::output_path(&session_id), b"before-snap!-after-snap").expect("write");
+        let vt: &[u8] = b"\x1b[3;4HFRAME\x1b[5;1H";
+        let _seen = spawn_fake_session_socket(&session_id, vt, 12, b"");
+        let baseline =
+            crate::controller_host::output_snapshot_baseline(&session_id, 1024).expect("baseline");
+        assert_eq!(baseline.journal_offset, 12);
+        assert_eq!((baseline.cols, baseline.rows), (80, 24));
+        assert_eq!(baseline.vt, vt);
+        assert_eq!(baseline.data, b"-after-snap");
+        assert_eq!(baseline.next_offset(), 23);
+        let body = baseline.into_body(&session_id);
+        assert_eq!(body["snapshot"], true);
+        assert_eq!(body["offset"], 12);
+        assert_eq!(body["nextOffset"], 23);
+
+        // The baseline plus journal bytes never exceed the page budget.
+        let tight = crate::controller_host::output_snapshot_baseline(&session_id, vt.len() + 3)
+            .expect("baseline");
+        assert_eq!(tight.data, b"-af");
+        // A snapshot that does not fit leaves the raw tail to the caller.
+        assert!(crate::controller_host::output_snapshot_baseline(&session_id, vt.len()).is_none());
+        sh::cleanup_session_artifacts(&session_id).expect("cleanup");
+    }
+
     /// Without `?snapshot=1` the same live Host yields the raw tail path
     /// byte-for-byte: no `snapshot` key, no baseline frame, journal from the
     /// aligned tail start, and no snapshot request on the control socket.

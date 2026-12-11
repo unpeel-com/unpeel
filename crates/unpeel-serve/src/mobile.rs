@@ -1244,6 +1244,10 @@ fn remote_server_advertisement_at(home: &std::path::Path) -> (Option<u64>, Optio
     )
 }
 
+/// A snapshot baseline is one page: keep it inside the 256 KiB budget the
+/// Relay/SSH envelopes are sized for, even when a Direct client asks for more.
+const OUTPUT_SNAPSHOT_MAX_BYTES: usize = 256 * 1024;
+
 fn handle_output(request: &Request) -> (u16, String) {
     let Some(session_id) = request
         .query
@@ -1270,6 +1274,21 @@ fn handle_output(request: &Request) -> (u16, String) {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0)
         .min(25_000);
+
+    // `session.output.snapshot`: a fresh read that asks for it starts from
+    // the Host's resident VT, not a raw tail (same helper as every Host).
+    let wants_snapshot = request
+        .query
+        .get("snapshot")
+        .is_some_and(|value| matches!(value.trim(), "1" | "true"));
+    if offset.is_none() && wants_snapshot {
+        let budget = (limit as usize).min(OUTPUT_SNAPSHOT_MAX_BYTES);
+        if let Some(baseline) =
+            unpeel_core::controller_host::output_snapshot_baseline(session_id, budget)
+        {
+            return (200, baseline.into_body(session_id).to_string());
+        }
+    }
 
     let mut size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     if wait_ms > 0 {

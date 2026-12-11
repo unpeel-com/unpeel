@@ -686,11 +686,14 @@ fn run_once(
                 return Err("relay DO path stopped answering heartbeats".into());
             }
         }
-        let frame = match socket.receive_timeout_cancellable(dispatch_pool.socket_poll_interval(), || {
-            stop.load(Ordering::Acquire)
-                || !owns_mobile_endpoint(expected_mobile_port)
-                || !unpeel_core::license::relay_entitlement_is_allowed(&mac_id, &entitlement)
-        })? {
+        let frame = match socket.receive_timeout_cancellable(
+            dispatch_pool.socket_poll_interval(),
+            || {
+                stop.load(Ordering::Acquire)
+                    || !owns_mobile_endpoint(expected_mobile_port)
+                    || !unpeel_core::license::relay_entitlement_is_allowed(&mac_id, &entitlement)
+            },
+        )? {
             transport::ReceiveOutcome::Message(frame) => {
                 since_activity = std::time::Instant::now();
                 frame

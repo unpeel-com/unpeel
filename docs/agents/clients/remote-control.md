@@ -692,3 +692,17 @@ depend on the native app being present.
   `ws_client_without_capability_keeps_raw_tail_replay`,
   `ws_snapshot_capable_client_degrades_to_raw_tail_without_a_host` in
   `remote_server.rs`. The iOS client adoption is the phone lane's work.
+- **Polled snapshot baseline (`session.output.snapshot`, protocol 1.25):**
+  the same baseline for `session.output.read`. A fresh `/mobile/output`
+  read (no `offset`) with `snapshot=1` may answer `"snapshot": true`,
+  `baselineBase64` (the resident VT), `baselineCols`/`baselineRows`, and
+  `dataBase64` holding journal bytes from `offset` (the snapshot's journal
+  offset) to `nextOffset`. Baseline plus data fit the ordinary page budget
+  (256 KiB); a snapshot that does not fit, an exited Session, an older
+  `unpeel-host`, or retention past the snapshot's offset answers the raw
+  tail exactly as before. Both Host routes use
+  `controller_host::output_snapshot_baseline`. The Rust
+  `RemoteSessionBackend` asks for it when the Host advertises the
+  capability and returns one reset page (baseline then data), so the Mac's
+  Host-streamed panes start with the Host's whole scrollback instead of a
+  192 KiB byte tail that a repainting TUI fills with redraws (unpeel#37).

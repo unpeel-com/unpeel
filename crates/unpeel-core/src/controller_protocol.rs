@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const HOST_PROTOCOL_MAJOR: u16 = 1;
-pub const HOST_PROTOCOL_MINOR: u16 = 24;
+pub const HOST_PROTOCOL_MINOR: u16 = 25;
 
 pub const NATIVE_HOST_CAPABILITIES: &[&str] = &[
     "approval.answer",
@@ -65,6 +65,7 @@ pub const NATIVE_HOST_CAPABILITIES: &[&str] = &[
     "integrations.install",
     "settings.git.read",
     "settings.git.set",
+    "session.output.snapshot",
 ];
 
 pub const HEADLESS_HOST_CAPABILITIES: &[&str] = &[
@@ -116,6 +117,7 @@ pub const HEADLESS_HOST_CAPABILITIES: &[&str] = &[
     "integrations.install",
     "settings.git.read",
     "settings.git.set",
+    "session.output.snapshot",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

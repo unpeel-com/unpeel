@@ -2,13 +2,21 @@
   "schemaVersion": 1,
   "protocol": {
     "major": 1,
-    "minor": 24,
+    "minor": 25,
     "compatibility": {
       "major": "must-match",
       "minor": "additive",
       "unknownCapabilities": "ignore"
     },
     "history": [
+      {
+        "minor": 25,
+        "release": "0.7.9",
+        "summary": "A fresh `session.output.read` with `snapshot=1` may answer with the Host's resident VT (screen, scrollback, modes, cursor) as `baselineBase64` at the journal `offset`, followed by journal bytes in `dataBase64`. The client resets, feeds the baseline, then the data, and continues from `nextOffset`. A response without `snapshot: true` is the raw tail, as before.",
+        "capabilities": [
+          "session.output.snapshot"
+        ]
+      },
       {
         "minor": 24,
         "release": "0.7.8",
@@ -471,6 +479,13 @@
       "id": "settings.git.set",
       "method": "POST",
       "path": "/mobile/git-settings",
+      "native": true,
+      "tui": true
+    },
+    {
+      "id": "session.output.snapshot",
+      "method": "GET",
+      "path": "/mobile/output?snapshot=1",
       "native": true,
       "tui": true
     }

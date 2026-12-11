@@ -47,6 +47,8 @@ pub const REMOTE_PAIRING_INVITATION_MAX_BYTES: usize = 128 * 1024;
 
 const BOOTSTRAP_CAPABILITY: &str = "host.bootstrap";
 const OUTPUT_CAPABILITY: &str = "session.output.read";
+/// A fresh read may start from the Host's resident VT instead of a raw tail.
+const OUTPUT_SNAPSHOT_CAPABILITY: &str = "session.output.snapshot";
 const WRITE_CAPABILITY: &str = "session.input.write";
 const RESIZE_DESKTOP_CAPABILITY: &str = "session.resize_desktop";
 const MARK_READ_CAPABILITY: &str = "session.mark_read";
@@ -914,6 +916,12 @@ struct OutputChunkWire {
     #[serde(default)]
     truncated: bool,
     captured_at_unix_ms: i64,
+    /// `session.output.snapshot`: the VT the client feeds into a reset
+    /// terminal before `dataBase64`, which starts at the snapshot's offset.
+    #[serde(default)]
+    snapshot: bool,
+    #[serde(default)]
+    baseline_base64: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3234,6 +3242,10 @@ impl BackendInner {
             .with_query("limit", options.limit.to_string());
         if let Some(offset) = token.requested_offset {
             call = call.with_query("offset", offset.to_string());
+        } else if accepted.value.snapshot.supports(OUTPUT_SNAPSHOT_CAPABILITY) {
+            // A raw tail of a repaint-heavy TUI carries little scrollback;
+            // the Host's resident VT carries all of it.
+            call = call.with_query("snapshot", "1");
         }
         if !options.wait.is_zero() {
             call = call.with_query("wait_ms", options.wait.as_millis().to_string());
@@ -3322,7 +3334,8 @@ impl BackendInner {
                 .requested_offset
                 .map(|offset| offset != wire.offset)
                 .unwrap_or(true)
-                || wire.truncated,
+                || wire.truncated
+                || wire.baseline,
             truncated: wire.truncated,
             captured_at_unix_ms: wire.captured_at_unix_ms,
         })
@@ -3653,6 +3666,21 @@ struct DecodedOutputChunk {
     bytes: Vec<u8>,
     truncated: bool,
     captured_at_unix_ms: i64,
+    /// The page opens with a Host VT baseline: `bytes` is that baseline
+    /// followed by the journal bytes from `offset` to `next_offset`.
+    baseline: bool,
+}
+
+fn decode_canonical_base64(value: &str) -> Result<Vec<u8>, RemoteSessionBackendError> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .map_err(|error| invalid_output(&format!("invalid base64: {error}")))?;
+    if base64::engine::general_purpose::STANDARD.encode(&bytes) != value {
+        return Err(invalid_output(
+            "base64 is not canonical padded standard form",
+        ));
+    }
+    Ok(bytes)
 }
 
 fn decode_output_chunk(
@@ -3673,14 +3701,21 @@ fn decode_output_chunk(
     if wire.captured_at_unix_ms < 0 {
         return Err(invalid_output("capturedAtUnixMs must not be negative"));
     }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&wire.data_base64)
-        .map_err(|error| invalid_output(&format!("invalid base64: {error}")))?;
-    if base64::engine::general_purpose::STANDARD.encode(&bytes) != wire.data_base64 {
-        return Err(invalid_output(
-            "base64 is not canonical padded standard form",
-        ));
-    }
+    let bytes = decode_canonical_base64(&wire.data_base64)?;
+    // A baseline answers only a fresh read; never splice one into a
+    // continuing cursor.
+    let baseline = match (wire.snapshot, wire.baseline_base64.as_deref()) {
+        (false, _) => None,
+        (true, Some(encoded)) if requested_offset.is_none() => {
+            Some(decode_canonical_base64(encoded)?)
+        }
+        (true, Some(_)) => {
+            return Err(invalid_output(
+                "snapshot baseline answered a continuing read",
+            ))
+        }
+        (true, None) => return Err(invalid_output("snapshot without baselineBase64")),
+    };
     let rebased =
         requested_offset.is_some_and(|requested| requested != wire.offset) || wire.truncated;
     let allowed_bytes = if requested_offset.is_none() || rebased {
@@ -3690,7 +3725,8 @@ fn decode_output_chunk(
     } else {
         requested_limit
     };
-    if bytes.len() > allowed_bytes {
+    let page_len = bytes.len() + baseline.as_ref().map_or(0, Vec::len);
+    if page_len > allowed_bytes {
         return Err(invalid_output("response exceeds requested byte limit"));
     }
     let expected_next = wire
@@ -3702,12 +3738,21 @@ fn decode_output_chunk(
             "nextOffset does not equal offset plus decoded bytes",
         ));
     }
+    let is_baseline = baseline.is_some();
+    let bytes = match baseline {
+        Some(mut baseline) => {
+            baseline.extend_from_slice(&bytes);
+            baseline
+        }
+        None => bytes,
+    };
     Ok(DecodedOutputChunk {
         offset: wire.offset,
         next_offset: wire.next_offset,
         bytes,
         truncated: wire.truncated,
         captured_at_unix_ms: wire.captured_at_unix_ms,
+        baseline: is_baseline,
     })
 }
 
@@ -6614,6 +6659,52 @@ mod tests {
         ));
         assert!(backend.needs_bootstrap());
         assert!(backend.last_bootstrap().is_some());
+    }
+
+    fn snapshot_output_json(offset: u64, baseline: &[u8], data: &[u8]) -> Vec<u8> {
+        let engine = &base64::engine::general_purpose::STANDARD;
+        serde_json::to_vec(&json!({
+            "sessionID": "s1",
+            "offset": offset,
+            "nextOffset": offset + data.len() as u64,
+            "dataBase64": engine.encode(data),
+            "truncated": true,
+            "capturedAtUnixMs": 20,
+            "snapshot": true,
+            "baselineBase64": engine.encode(baseline),
+            "baselineCols": 80,
+            "baselineRows": 24,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn snapshot_output_prepends_the_baseline_and_keeps_journal_offsets() {
+        let page = decode_output_chunk(&snapshot_output_json(500, b"VT", b"live"), "s1", None, 64)
+            .unwrap();
+        assert!(page.baseline);
+        assert_eq!(page.bytes, b"VTlive");
+        assert_eq!((page.offset, page.next_offset), (500, 504));
+
+        // A baseline counts against the page budget like journal bytes.
+        let big = vec![b'x'; 64 + INITIAL_TAIL_ALIGNMENT_ALLOWANCE];
+        assert!(decode_output_chunk(&snapshot_output_json(0, &big, b"y"), "s1", None, 64).is_err());
+        // Never spliced into a continuing cursor, never without its bytes.
+        assert!(
+            decode_output_chunk(&snapshot_output_json(500, b"VT", b""), "s1", Some(500), 64)
+                .is_err()
+        );
+        let mut missing: serde_json::Value =
+            serde_json::from_slice(&snapshot_output_json(0, b"VT", b"")).unwrap();
+        missing.as_object_mut().unwrap().remove("baselineBase64");
+        assert!(
+            decode_output_chunk(&serde_json::to_vec(&missing).unwrap(), "s1", None, 64).is_err()
+        );
+        // A plain tail from a Host without the capability is unchanged.
+        let tail =
+            decode_output_chunk(&output_json("s1", 7, b"tail", false), "s1", None, 64).unwrap();
+        assert!(!tail.baseline);
+        assert_eq!(tail.bytes, b"tail");
     }
 
     #[test]
