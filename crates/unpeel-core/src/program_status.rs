@@ -379,16 +379,24 @@ impl ProgramStatusStore {
             .any(|stored| stored.record.state.is_transient() && stored.owner.is_some())
     }
 
-    /// The record that speaks for the whole terminal: the most urgent state,
-    /// most recently updated among equals; `app` inherited from ancestors.
+    /// The record that speaks for the whole terminal; `app` inherited from
+    /// ancestors.
+    ///
+    /// The root record (no id) is the program itself, and its state is the
+    /// terminal's: a child id is a sub-task the program tracks on its own
+    /// (Claude Code reports each background shell as one), so a long-running
+    /// child `working` must not keep the row busy after the program reported
+    /// its turn `done`. A child still outranks the root when it is `blocked`,
+    /// because then the user is needed. A program that reports only child
+    /// records gets the most urgent of them, most recent among equals.
     pub fn summary(&self) -> Option<ProgramStatusSummary> {
-        let (id, stored) = self.records.iter().max_by(|(_, left), (_, right)| {
-            left.record
-                .state
-                .urgency()
-                .cmp(&right.record.state.urgency())
-                .then(left.seq.cmp(&right.seq))
-        })?;
+        let (id, stored) = match self.records.get_key_value("") {
+            Some(root) => most_urgent(self.records.iter().filter(|(id, stored)| {
+                !id.is_empty() && stored.record.state == ProgramState::Blocked
+            }))
+            .unwrap_or(root),
+            None => most_urgent(self.records.iter())?,
+        };
         let record = &stored.record;
         let app = record.app.clone().or_else(|| self.inherited_app(id));
         Some(ProgramStatusSummary {
@@ -420,6 +428,19 @@ impl ProgramStatusStore {
         }
         None
     }
+}
+
+/// The most urgent record, most recently updated among equals.
+fn most_urgent<'a>(
+    records: impl Iterator<Item = (&'a String, &'a StoredRecord)>,
+) -> Option<(&'a String, &'a StoredRecord)> {
+    records.max_by(|(_, left), (_, right)| {
+        left.record
+            .state
+            .urgency()
+            .cmp(&right.record.state.urgency())
+            .then(left.seq.cmp(&right.seq))
+    })
 }
 
 /// What the manifest carries for the worker and Controllers: the record
@@ -730,6 +751,34 @@ mod tests {
         assert_eq!((summary.state, summary.app), (ProgramState::Done, None));
         assert!(store.apply(report("state=clear"), None, 8));
         assert!(store.summary().is_none());
+    }
+
+    /// Claude Code reports a background shell as a child record that stays
+    /// `working` while the server runs; the finished turn is the root's.
+    #[test]
+    fn a_working_child_does_not_outrank_a_finished_root() {
+        let mut store = ProgramStatusStore::new();
+        store.apply(report("state=working:app=claude-code"), None, 1);
+        store.apply(report("state=working:id=b9g3e5uw9"), None, 2);
+        assert_eq!(store.summary().unwrap().state, ProgramState::Working);
+        store.apply(report("state=done:app=claude-code"), None, 3);
+        let summary = store.summary().unwrap();
+        assert_eq!((summary.state, summary.id), (ProgramState::Done, None));
+        // The child keeps updating; the row stays finished.
+        store.apply(report("state=working:id=b9g3e5uw9:progress=40"), None, 4);
+        assert_eq!(store.summary().unwrap().state, ProgramState::Done);
+        store.apply(report("state=idle:app=claude-code"), None, 5);
+        assert_eq!(store.summary().unwrap().state, ProgramState::Idle);
+        // A child waiting on the user still speaks for the terminal.
+        store.apply(report("state=blocked:kind=question:id=b9g3e5uw9"), None, 6);
+        let summary = store.summary().unwrap();
+        assert_eq!(summary.state, ProgramState::Blocked);
+        assert_eq!(summary.app.as_deref(), Some("claude-code"));
+        // Without a root record, the most urgent child speaks.
+        let mut children = ProgramStatusStore::new();
+        children.apply(report("state=done:id=a"), None, 1);
+        children.apply(report("state=working:id=b"), None, 2);
+        assert_eq!(children.summary().unwrap().id.as_deref(), Some("b"));
     }
 
     #[test]

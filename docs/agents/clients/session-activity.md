@@ -28,9 +28,14 @@ Host is that terminal for every hosted PTY:
   reports to a per-Session `ProgramStatusStore` (full replacement,
   `/`-separated ids, `clear` of a subtree, the spec's size limits, base64
   text with control characters refused and bidi overrides stripped, 256
-  records with LRU eviction), and edge-writes the most urgent record —
-  blocked > working > error > done > idle, most recent among equals — as
-  the manifest's `program_status`, announcing on the state bus. State and
+  records with LRU eviction), and edge-writes the record that speaks for
+  the terminal as the manifest's `program_status`, announcing on the state
+  bus. The root record (no `id`) is the program itself and wins; a child
+  record (a sub-task the program tracks, such as each Claude Code
+  background shell) outranks it only while `blocked`, so a background
+  server left `working` never keeps a finished turn busy. With no root
+  record, the most urgent child speaks — blocked > working > error > done >
+  idle, most recent among equals. State and
   kind changes land at once; progress/text churn is coalesced to ≥500 ms.
 - Lifetime follows the spec: `OSC 133 ; A` (new prompt) drops `working`,
   `blocked`, and `idle`; `RIS` drops everything; `done` and `error`
