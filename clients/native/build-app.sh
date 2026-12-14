@@ -296,9 +296,8 @@ cp "$SRC_PNG" "$ICON_DIR/Assets/AppIcon.png"
 # The tile shows through the cutout in the monkey face. Dev builds add
 # a small orange dot (DevIconDot.png, top right) as an extra layer so dist
 # and /Applications are tellable apart in the Dock at a glance.
-# An explicit fill overrides both appearances.
-LIGHT_FILL="${UNPEEL_ICON_FILL:-srgb:1,1,1,1}"
-DARK_FILL="${UNPEEL_ICON_FILL:-srgb:0.0353,0.0353,0.0471,1.0}"
+# Keep Scout on the same dark tile in every system appearance.
+ICON_FILL="${UNPEEL_ICON_FILL:-srgb:0.0353,0.0353,0.0471,1.0}"
 DEV_DOT_LAYER=""
 if [ "$UNPEEL_DEV_BUILD" = "1" ]; then
   cp "$NATIVE_DIR/DevIconDot.png" "$ICON_DIR/Assets/DevIconDot.png"
@@ -306,10 +305,7 @@ if [ "$UNPEEL_DEV_BUILD" = "1" ]; then
 fi
 cat > "$ICON_DIR/icon.json" <<JSON
 {
-  "fill-specializations" : [
-    { "value" : { "solid" : "$LIGHT_FILL" } },
-    { "appearance" : "dark", "value" : { "solid" : "$DARK_FILL" } }
-  ],
+  "fill" : { "solid" : "$ICON_FILL" },
   "groups" : [
     {
       "layers" : [ $DEV_DOT_LAYER{ "glass" : false, "image-name" : "AppIcon.png", "name" : "AppIcon" } ],
