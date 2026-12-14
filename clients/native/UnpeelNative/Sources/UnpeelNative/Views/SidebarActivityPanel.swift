@@ -14,6 +14,7 @@
 
 import AppKit
 import SwiftUI
+import UnpeelShared
 
 struct SidebarActivityPanel: View {
     @ObservedObject var store: UnpeelStore
@@ -208,9 +209,10 @@ struct SidebarActivityPanel: View {
             activity.blockers.forEach { add(.activity($0, .blocked)) }
             activity.jobs.forEach { add(.activity($0, .working)) }
         }
-        if !activity.finished.isEmpty {
+        let unread = activity.finished.filter { Self.isAgent($0.session.command) }
+        if !unread.isEmpty {
             add(.header("Unread"))
-            activity.finished.forEach { add(.activity($0, .unread)) }
+            unread.forEach { add(.activity($0, .unread)) }
         }
         if recentLoading {
             add(.header("Recent"))
@@ -249,7 +251,11 @@ struct SidebarActivityPanel: View {
         )
         var result: [ActivityLogEntry] = []
         for entry in store.activityLogEntries.reversed()
-        where seen.insert(entry.sessionID).inserted {
+        where seen.insert(entry.sessionID).inserted
+            && Self.isAgent(
+                store.displaySessionsByID[entry.sessionID]?.presentationCommand
+                    ?? entry.command
+            ) {
             result.append(entry)
             if result.count == Self.recentLimit { break }
         }
@@ -257,6 +263,13 @@ struct SidebarActivityPanel: View {
     }
 
     private static let recentLimit = 50
+
+    /// Unread and Recent list agents only: a plain terminal (shell, server,
+    /// build) or an App finishing is not something to come back to here.
+    /// The presentation command also counts an agent typed into a shell.
+    private static func isAgent(_ command: String) -> Bool {
+        UnpeelRuntimeCatalog.runtime(command: command)?.kind == .agent
+    }
 
 
     /// On first, then paused; each group soonest first.
