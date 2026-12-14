@@ -59,7 +59,7 @@ signs, quits any already-running **Unpeel Dev** from that dist bundle, then
 launches it with `open -n` so an installed app with the shared bundle id
 cannot steal the launch). The installed `/Applications/Unpeel.app` is never
 quit. They are visually distinct: **"Unpeel Dev"** in the
-menu bar with a **burnt-orange** icon background (release is dark) — quit one
+menu bar with a small **orange dot** at the icon's top right — quit one
 by name with `osascript -e 'quit app "Unpeel Dev"'`. Both apps still share the
 bundle id `com.unpeel.native`, so `open` re-focuses an already-running
 installed instance instead of launching the dev build.

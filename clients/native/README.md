@@ -28,7 +28,7 @@ Layout:
   Info.plist, then code-signs (ad-hoc by default).
 - `dev-app.sh` / `dev-blank.sh` (`bun run dev:native` / `dev:native:blank`)
   — dev builds with a stable signing identity; they show **"Unpeel Dev"**
-  with a burnt-orange icon. `dev-blank.sh` runs against a throwaway
+  with an orange dot on the icon. `dev-blank.sh` runs against a throwaway
   `UNPEEL_HOME`.
 - `release.sh` (`bun run release:mac`) — the full release pipeline: build +
   Developer ID sign → notarize + staple → DMG → Sparkle ZIP + appcast →

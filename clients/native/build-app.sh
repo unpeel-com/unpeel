@@ -285,25 +285,35 @@ done
 # is. We synthesize a single-layer .icon from the 1024px square source; actool
 # compiles it into Assets.car (the Tahoe "iconstack") plus a fallback
 # AppIcon.icns for macOS < 26. The solid fill matches the icon's dark base.
+# The art layer opts out of Liquid Glass (glass/specular/shadow/translucency
+# off) so the pixel monkey stays flat and crisp; the tile keeps its edge.
 
 step "preparing AppIcon.icon"
 SRC_PNG="$SWIFT_DIR/Sources/UnpeelNative/Resources/AppIcon.png"
 ICON_DIR="$(mktemp -d)/AppIcon.icon"
 mkdir -p "$ICON_DIR/Assets"
 cp "$SRC_PNG" "$ICON_DIR/Assets/AppIcon.png"
-# The icon art is transparent, so this fill is the visible background. Dev
-# builds get a burnt-orange base so dist and /Applications are tellable apart
-# in the Dock at a glance; UNPEEL_ICON_FILL overrides either.
-# Release fill = the main dark background (#1A1A1F, Theme.swift), matching
-# the app frame while the lighter Surface now lifts above it.
-ICON_FILL="srgb:0.102,0.102,0.122,1.0"
-[ "$UNPEEL_DEV_BUILD" = "1" ] && ICON_FILL="srgb:0.55,0.25,0.02,1.0"
-ICON_FILL="${UNPEEL_ICON_FILL:-$ICON_FILL}"
+# The icon art is transparent, so this fill is the visible background: the
+# main dark background (#1A1A1F, Theme.swift) for every build. Dev builds add
+# a small orange dot (DevIconDot.png, top right) as an extra layer so dist
+# and /Applications are tellable apart in the Dock at a glance.
+# UNPEEL_ICON_FILL overrides the fill.
+ICON_FILL="${UNPEEL_ICON_FILL:-srgb:0.102,0.102,0.122,1.0}"
+DEV_DOT_LAYER=""
+if [ "$UNPEEL_DEV_BUILD" = "1" ]; then
+  cp "$NATIVE_DIR/DevIconDot.png" "$ICON_DIR/Assets/DevIconDot.png"
+  DEV_DOT_LAYER='{ "glass" : false, "image-name" : "DevIconDot.png", "name" : "DevIconDot" }, '
+fi
 cat > "$ICON_DIR/icon.json" <<JSON
 {
   "fill" : { "solid" : "$ICON_FILL" },
   "groups" : [
-    { "layers" : [ { "image-name" : "AppIcon.png", "name" : "AppIcon" } ] }
+    {
+      "layers" : [ $DEV_DOT_LAYER{ "glass" : false, "image-name" : "AppIcon.png", "name" : "AppIcon" } ],
+      "shadow" : { "kind" : "none", "opacity" : 0 },
+      "specular" : false,
+      "translucency" : { "enabled" : false, "value" : 0 }
+    }
   ],
   "supported-platforms" : { "circles" : [ ], "squares" : [ "macOS" ] }
 }

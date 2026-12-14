@@ -196,7 +196,7 @@ Detail lives in `docs/agents/clients/` (`dev-builds.md`, `terminal.md`,
   `clients/native/dist/Unpeel.app` with a **stable** local identity (never
   ad-hoc — an ad-hoc rebuild re-triggers the license Keychain prompt), quits
   only an already-running **Unpeel Dev**, and launches the new one. Dev
-  builds say "Unpeel Dev" in the menu bar with a burnt-orange icon; a
+  builds say "Unpeel Dev" in the menu bar and an orange dot on the icon; a
   release-flavored build in the same `dist/` path says plain "Unpeel" with
   the Sparkle feed baked in — rebuild before testing. `bun run
   dev:native:blank` runs against a throwaway `UNPEEL_HOME` (isolates
