@@ -313,7 +313,19 @@ fn derive_status_with_source(
         now,
         menu_attention_detection,
     );
-    match manifest.program_status.as_ref().filter(|_| running) {
+    match ProgramStatusSummary::speaking(manifest.program_status.as_ref(), running) {
+        // A program can keep reporting `working` after its turn ended while
+        // it waits on its own background work (Claude Code: "1 shell still
+        // running" right after its Stop hook). When the hooks prove the
+        // turn completed — Stop seen, no live hook background lease — that
+        // completion wins over a bare `working`; the next prompt clears it
+        // and the program speaks again. Blocked/done/idle reports still win.
+        Some(program)
+            if program.state == ProgramState::Working
+                && engine.is_completed(&manifest.session.id) =>
+        {
+            derived
+        }
         Some(program) => (program_status(program), StatusSource::Program),
         None => derived,
     }
@@ -738,7 +750,8 @@ pub fn scan_sidebar(
             }
             let exited_at =
                 (manifest.state == HostedSessionState::Exited).then_some(manifest.updated_at);
-            let program_status = running.then(|| manifest.program_status.clone()).flatten();
+            let program_status =
+                ProgramStatusSummary::speaking(manifest.program_status.as_ref(), running).cloned();
             let activity_at = row_activity_at(
                 unpeel_core::session_ops::latest_lifecycle_ms(
                     &manifest.session.id,
@@ -3018,6 +3031,38 @@ mod tests {
         assert_eq!(
             derive_status_with_source(&mut engine, &cleared, true, &directory, now, true).1,
             StatusSource::Hooks
+        );
+        // A child summary (a background shell, as an older PTY core still
+        // writes it) never keeps the row busy; only a blocked child speaks.
+        engine.apply_hook_event("program-status", "Stop", None, now);
+        let child_working = manifest_for(serde_json::json!({
+            "state": "working", "app": "claude-code", "id": "bg-shell"
+        }));
+        let (status, source) =
+            derive_status_with_source(&mut engine, &child_working, true, &directory, now, true);
+        assert_eq!(source, StatusSource::Hooks);
+        assert_ne!(status, Status::Busy);
+        // A root `working` reported after the hooks saw the turn complete
+        // (a program waiting on its own background shell) does not spin.
+        let root_working = manifest_for(serde_json::json!({
+            "state": "working", "app": "claude-code", "msg": "1 shell still running"
+        }));
+        let (status, source) =
+            derive_status_with_source(&mut engine, &root_working, true, &directory, now, true);
+        assert_eq!(source, StatusSource::Hooks);
+        assert_ne!(status, Status::Busy);
+        // A new prompt reopens the turn: the program's report speaks again.
+        engine.apply_hook_event("program-status", "UserPromptSubmit", None, now);
+        assert_eq!(
+            derive_status_with_source(&mut engine, &root_working, true, &directory, now, true),
+            (Status::Busy, StatusSource::Program)
+        );
+        let child_blocked = manifest_for(serde_json::json!({
+            "state": "blocked", "kind": "question", "id": "bg-shell"
+        }));
+        assert_eq!(
+            derive_status_with_source(&mut engine, &child_blocked, true, &directory, now, true),
+            (Status::Attention, StatusSource::Program)
         );
     }
 

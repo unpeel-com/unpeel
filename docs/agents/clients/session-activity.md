@@ -47,7 +47,12 @@ Host is that terminal for every hosted PTY:
   blocked → Attention, idle/done/error → Idle, with
   `activitySource: "program"`. It outranks hooks, the screen tier, and the
   menu heuristic; the hook engine keeps observing underneath and owns the
-  row again the moment the program clears its records. Only `done` and
+  row again the moment the program clears its records. Two exceptions keep a
+  stale `working` from spinning: a child record speaks only while
+  `blocked` (the worker enforces this too, for PTY cores that predate the
+  root-speaks rule), and a root `working` yields to the hooks once they
+  prove the turn completed (Stop seen, no live background lease) — Claude
+  Code reports `working · 1 shell still running` right after its Stop. Only `done` and
   `error` count as a finished turn (completion notification, `completed`);
   a program interrupted back to `idle` is not one.
 - Session rows carry `programStatus` (`state`, `kind`, `progress`, `app`,

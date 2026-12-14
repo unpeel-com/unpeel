@@ -467,6 +467,21 @@ pub struct ProgramStatusSummary {
 }
 
 impl ProgramStatusSummary {
+    /// Whether this summary may speak for the terminal's busy/idle state.
+    /// A child record (a sub-task such as a Claude Code background shell)
+    /// speaks only while `blocked`: a dev server or wait left `working`
+    /// must never keep the row busy. Enforced again by every reader because
+    /// a PTY core that predates the root-speaks rule keeps running (and
+    /// writing child summaries) across app updates until its Sessions end.
+    pub fn speaks_for_terminal(&self) -> bool {
+        self.id.is_none() || self.state == ProgramState::Blocked
+    }
+
+    /// The manifest's summary when it may speak for a running terminal.
+    pub fn speaking(summary: Option<&Self>, running: bool) -> Option<&Self> {
+        summary.filter(|summary| running && summary.speaks_for_terminal())
+    }
+
     /// The Controller projection (`programStatus` on a session row):
     /// camelCase and additive. The text is untrusted and display-only.
     pub fn controller_json(&self) -> serde_json::Value {

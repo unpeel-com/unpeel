@@ -1826,11 +1826,11 @@ fn session_summary_with_menu_attention(
         "status": if running { "running" } else { "exited" },
         "activity": activity_name,
         "activitySource": running.then_some(persisted_source).flatten(),
-        "programStatus": manifest
-            .program_status
-            .as_ref()
-            .filter(|_| running)
-            .map(crate::program_status::ProgramStatusSummary::controller_json),
+        "programStatus": crate::program_status::ProgramStatusSummary::speaking(
+            manifest.program_status.as_ref(),
+            running,
+        )
+        .map(crate::program_status::ProgramStatusSummary::controller_json),
         "unread": unread,
         "pinned": pinned,
         "notifyWhenDone": false,
