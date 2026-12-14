@@ -6859,7 +6859,11 @@ final class UnpeelStore: ObservableObject {
         guard selectedHostScope == .local else { return }
         let navigationID = validatedPaneGroup(containingSession: sessionID)?
             .representativeSessionID ?? sessionID
-        guard let session = sessionsByID[navigationID] else { return }
+        // The Local sidebar renders the Host's projection once it is ready;
+        // a Session can be there (stopped, read) before this window's own
+        // disk scan has it. Selecting must not depend on the scan.
+        guard let session = sessionsByID[navigationID]
+            ?? displaySessionsByID[navigationID] else { return }
 
         closeSettings()
         prepareSidebarToRenderSession(session)
@@ -6886,7 +6890,9 @@ final class UnpeelStore: ObservableObject {
             centered: centered
         )
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.sessionsByID[sessionID] != nil else { return }
+            guard let self,
+                  self.sessionsByID[sessionID] != nil
+                    || self.displaySessionsByID[sessionID] != nil else { return }
             self.sidebarSessionRevealRequest = request
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in

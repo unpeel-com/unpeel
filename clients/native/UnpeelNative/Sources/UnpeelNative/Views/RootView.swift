@@ -958,6 +958,8 @@ struct TitlebarActivityMenuRow: View {
     let working: Bool
     /// Attention row: orange dot (left) + explicit Blocked label (right).
     let blocked: Bool
+    /// The open Session (Activity sidebar): muted background.
+    var selected = false
     let onSelect: () -> Void
 
     @State private var hovering = false
@@ -1040,7 +1042,7 @@ struct TitlebarActivityMenuRow: View {
             .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(hovering ? Theme.hoverRow : .clear)
+                    .fill(selected ? Theme.hoverRow : hovering ? Theme.hoverRow.opacity(0.6) : .clear)
             )
         }
         .buttonStyle(.plain)

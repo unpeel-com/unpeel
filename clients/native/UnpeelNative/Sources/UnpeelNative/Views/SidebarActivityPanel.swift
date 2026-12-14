@@ -379,6 +379,7 @@ struct SidebarActivityPanel: View {
             command: entry.command,
             alive: session != nil,
             scheduled: !schedules.isEmpty,
+            selected: store.selectedSessionID == entry.sessionID,
             // One schedule: pause it from here. Several: the Scheduled
             // section below lists each with its own Stop.
             onStopSchedule: schedules.count == 1
@@ -400,7 +401,8 @@ struct SidebarActivityPanel: View {
             alertBody: item.session.alertBody,
             unread: kind == .unread,
             working: kind == .working,
-            blocked: kind == .blocked
+            blocked: kind == .blocked,
+            selected: store.selectedSessionID == item.session.sessionID
         ) {
             // Stay in Activity mode: open the session in the content
             // pane; the toggle returns to the tree when the user wants.
@@ -495,6 +497,8 @@ private struct SidebarRecentRow: View {
     var leading: AnyView? = nil
     /// Has active scheduled work: a clock badge on the logo.
     var scheduled = false
+    /// The open Session: muted background.
+    var selected = false
     /// Trailing stop button that turns the schedule off (confirmed).
     var onStopSchedule: (() -> Void)? = nil
     let onSelect: () -> Void
@@ -550,7 +554,8 @@ private struct SidebarRecentRow: View {
             .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(hovering && alive ? Theme.hoverRow : .clear)
+                    .fill(selected ? Theme.hoverRow
+                          : hovering && alive ? Theme.hoverRow.opacity(0.6) : .clear)
             )
         }
         .buttonStyle(.plain)
