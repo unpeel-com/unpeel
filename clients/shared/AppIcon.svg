@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="fur" gradientUnits="userSpaceOnUse" x1="-54" y1="-13" x2="54" y2="29">
+    <linearGradient id="fur" gradientUnits="userSpaceOnUse" x1="-54" y1="-13" x2="30" y2="22">
       <stop stop-color="#18d9ad"/>
       <stop offset=".37" stop-color="#23c4ec"/>
       <stop offset=".7" stop-color="#5484ff"/>
@@ -11,29 +11,29 @@
       <stop offset=".46" stop-color="#355b99" stop-opacity=".11"/>
       <stop offset="1" stop-color="#59489e" stop-opacity=".19"/>
     </linearGradient>
-    <radialGradient id="mint" gradientUnits="userSpaceOnUse" cx="225" cy="423" r="425">
+    <radialGradient id="mint" gradientUnits="userSpaceOnUse" cx="255" cy="522" r="580">
       <stop stop-color="#09dcb7" stop-opacity="0.19"/>
       <stop offset=".52" stop-color="#09dcb7" stop-opacity="0.05"/>
       <stop offset="1" stop-color="#09dcb7" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="sky" gradientUnits="userSpaceOnUse" cx="515" cy="274" r="405">
+    <radialGradient id="sky" gradientUnits="userSpaceOnUse" cx="710" cy="320" r="520">
       <stop stop-color="#179bff" stop-opacity="0.14"/>
       <stop offset=".52" stop-color="#179bff" stop-opacity="0.035"/>
       <stop offset="1" stop-color="#179bff" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="blue" gradientUnits="userSpaceOnUse" cx="434" cy="765" r="414">
+    <radialGradient id="blue" gradientUnits="userSpaceOnUse" cx="570" cy="985" r="540">
       <stop stop-color="#245cff" stop-opacity="0.17"/>
       <stop offset=".52" stop-color="#245cff" stop-opacity="0.05"/>
       <stop offset="1" stop-color="#245cff" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="violet" gradientUnits="userSpaceOnUse" cx="800" cy="669" r="451">
+    <radialGradient id="violet" gradientUnits="userSpaceOnUse" cx="994" cy="804" r="520">
       <stop stop-color="#883aff" stop-opacity="0.20"/>
       <stop offset=".52" stop-color="#883aff" stop-opacity="0.06"/>
       <stop offset="1" stop-color="#883aff" stop-opacity="0"/>
     </radialGradient>
     <!-- Keep the face cutout clear of the glow. -->
     <path id="halo" fill-rule="evenodd" d="M0 0H1024V1024H0Z
-             M260 566a242 246 0 1 0 484 0a242 246 0 1 0 -484 0Z"/>
+             M355 798a360 380 0 1 0 720 0a360 380 0 1 0 -720 0Z"/>
     <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="-8" cy="-48" r="78">
       <stop stop-color="#f5fff9" stop-opacity=".89"/>
       <stop offset=".28" stop-color="#abfff2" stop-opacity=".60"/>
@@ -68,7 +68,7 @@
   <use xlink:href="#halo" fill="url(#sky)"/>
   <use xlink:href="#halo" fill="url(#blue)"/>
   <use xlink:href="#halo" fill="url(#violet)"/>
-  <g transform="scale(8) translate(64 67) rotate(13) scale(.89)">
+  <g transform="translate(730 748) rotate(13) scale(11.3)">
     <use xlink:href="#scout" fill="url(#fur)" stroke="url(#rim)" stroke-width="0.95" stroke-linejoin="round"/>
     <use xlink:href="#scout" fill="url(#light)"/>
     <use xlink:href="#scout" fill="url(#bounce)"/>
