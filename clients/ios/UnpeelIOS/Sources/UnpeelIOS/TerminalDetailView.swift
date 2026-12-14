@@ -104,6 +104,8 @@ public enum TopBarSheet: String, Identifiable {
     /// project/group long-press): rename, sort, color.
     case organizeProject
     case gallery
+    /// Live view of the Session's agent browser, with Take over.
+    case browserLive
     case textSelection
     public var id: String { rawValue }
 }
@@ -587,6 +589,33 @@ struct TerminalTopBar: View {
                             value: galleryPulse
                         )
                         .accessibilityLabel("Session gallery")
+                    }
+
+                    if session.isAgentSession && store.supportsBrowserLive {
+                        Button {
+                            dismissTerminalKeyboard()
+                            store.topBarSheet = .browserLive
+                        } label: {
+                            Image(systemName: "macwindow")
+                                .font(.system(size: 17, weight: .medium))
+                                .frame(width: 40, height: 40)
+                                .overlay(alignment: .topTrailing) {
+                                    // The agent is asking you to take over.
+                                    if store.selectedBrowserTakeoverReason != nil {
+                                        Circle()
+                                            .fill(Color.orange)
+                                            .frame(width: 9, height: 9)
+                                            .offset(x: -7, y: 7)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .iosCircularGlassControl()
+                        .accessibilityLabel(
+                            store.selectedBrowserTakeoverReason == nil
+                                ? "Live browser"
+                                : "Live browser, the agent needs you"
+                        )
                     }
 
                     TitlebarActivityButton(

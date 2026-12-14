@@ -310,6 +310,14 @@ pub struct RemoteSessionSummary {
     pub phone_fit_rows: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_fit_since_unix_ms: Option<u64>,
+    /// The Session's agent browser is running (Browser Live). Additive;
+    /// older Hosts omit it. Must round-trip here or the native bridge strips
+    /// it from the Local snapshot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser_open: bool,
+    /// The agent's pending request for a person to take over its browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_takeover_reason: Option<String>,
     /// Working directory the Session's PTY was launched in (the manifest
     /// `cwd`). A Controller seeds its terminal pane with it so cmd-clicked
     /// relative paths resolve against where the agent actually runs, before
@@ -1456,6 +1464,9 @@ impl RemoteSessionBackend {
                 .to_string()
                 .into_bytes());
         }
+        if let Some(result) = self.browser_live_request(operation, parameters, bytes.clone()) {
+            return result;
+        }
         let (method, capability, path, keys): (&str, &str, &str, &[&str]) = match operation {
             "directories" => (
                 "GET",
@@ -1511,6 +1522,115 @@ impl RemoteSessionBackend {
                 .map(|exchange| exchange.body)
         }
     }
+    /// Browser Live (`browser.live.read` / `browser.takeover`): fixed routes,
+    /// capability-gated. Reads carry the query keys; effects forward the
+    /// Controller's JSON body (`events` is an array, so it cannot ride the
+    /// string-map body). A correlated Host rejection (404/409/410) comes back
+    /// as `Ok({"hostStatus": N, "error": "..."})` so the view can tell "no
+    /// browser" / "another device has control" / "closed" apart without
+    /// tearing down the connection. Frames are passed through, never kept.
+    fn browser_live_request(
+        &self,
+        operation: &str,
+        parameters: &HashMap<String, String>,
+        bytes: Vec<u8>,
+    ) -> Option<Result<Vec<u8>, RemoteEffectFailure>> {
+        let value = |key: &str| parameters.get(key).cloned().unwrap_or_default();
+        let result = match operation {
+            "browserLiveState" => self.browser_live_read(
+                "/mobile/browser-live/state",
+                vec![("session_id", value("session_id"))],
+            ),
+            "browserLiveFrame" => {
+                // The backend read deadline is the bootstrap timeout; keep the
+                // Host-side long-poll comfortably inside it so a quiet page
+                // never looks like a lost connection.
+                let ceiling = (self.inner.bootstrap_timeout.as_millis() * 6 / 10)
+                    .min(u128::from(u32::MAX)) as u64;
+                let wait = value("wait_ms")
+                    .parse::<u64>()
+                    .unwrap_or(0)
+                    .min(ceiling);
+                let mut query = vec![
+                    ("session_id", value("session_id")),
+                    ("after_seq", value("after_seq")),
+                    ("wait_ms", wait.to_string()),
+                ];
+                // Optional frame size (`compact` for thumbnails); the Host
+                // validates it.
+                let profile = value("profile");
+                if !profile.is_empty() {
+                    query.push(("profile", profile));
+                }
+                self.browser_live_read("/mobile/browser-live/frame", query)
+            }
+            "browserTakeover" => self.browser_live_effect("/mobile/browser-takeover", bytes),
+            "browserTakeoverEnd" => {
+                self.browser_live_effect("/mobile/browser-takeover-end", bytes)
+            }
+            "browserLiveInput" => self.browser_live_effect("/mobile/browser-live/input", bytes),
+            _ => return None,
+        };
+        Some(result)
+    }
+
+    fn browser_live_read(
+        &self,
+        path: &'static str,
+        query: Vec<(&'static str, String)>,
+    ) -> Result<Vec<u8>, RemoteEffectFailure> {
+        const OPERATION: &str = "browser live";
+        self.inner
+            .perform_read(OPERATION, "browser.live.read", path, &query)
+            .or_else(|error| match browser_live_rejection(&error) {
+                Some(body) => Ok(body),
+                None => Err(effect_failure(
+                    OPERATION,
+                    RemoteEffectFailureKind::NotApplied,
+                    error,
+                )),
+            })
+    }
+
+    fn browser_live_effect(
+        &self,
+        path: &'static str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, RemoteEffectFailure> {
+        const OPERATION: &str = "browser takeover";
+        if serde_json::from_slice::<Value>(&body)
+            .ok()
+            .filter(Value::is_object)
+            .is_none()
+        {
+            return Err(effect_failure(
+                OPERATION,
+                RemoteEffectFailureKind::NotApplied,
+                invalid_effect_input(OPERATION, "Browser takeover body must be a JSON object"),
+            ));
+        }
+        let turn = self.inner.begin_effect();
+        match self.inner.perform_effect_exchange(
+            &turn,
+            OPERATION,
+            "browser.takeover",
+            path,
+            &[],
+            "application/json",
+            body,
+            DEFAULT_EFFECT_TIMEOUT,
+        ) {
+            Ok(exchange) => Ok(exchange.body),
+            Err(failure) if failure.kind == RemoteEffectFailureKind::NotApplied => {
+                match browser_live_rejection(&failure.error) {
+                    Some(body) => Ok(body),
+                    None => Err(failure),
+                }
+            }
+            Err(failure) => Err(failure),
+        }
+    }
+
     pub fn new(connection: Arc<dyn HostConnection>) -> Self {
         Self::with_timeouts(
             connection,
@@ -3753,6 +3873,27 @@ fn host_status(operation: &'static str, status: u16, body: &[u8]) -> RemoteSessi
         operation,
         status,
         message,
+    }
+}
+
+/// A correlated, pre-dispatch Browser Live rejection the view renders as a
+/// state (unknown Session, no browser, control held/not held, closed), not a
+/// connection failure.
+fn browser_live_rejection(error: &RemoteSessionBackendError) -> Option<Vec<u8>> {
+    match error {
+        RemoteSessionBackendError::HostStatus {
+            status: status @ (404 | 409 | 410),
+            message,
+            ..
+        } => Some(
+            serde_json::json!({
+                "hostStatus": status,
+                "error": message.clone().unwrap_or_default(),
+            })
+            .to_string()
+            .into_bytes(),
+        ),
+        _ => None,
     }
 }
 
@@ -7145,6 +7286,108 @@ mod tests {
             }
             assert_eq!(connection.remaining(), 0);
         }
+    }
+
+    #[test]
+    fn browser_live_operations_are_capability_gated_and_keep_rejections_readable() {
+        // Without the capabilities nothing reaches the Host.
+        let connection = ScriptedConnection::new();
+        let generation = connection.generation(1);
+        add_bootstrap(
+            &connection,
+            generation,
+            bootstrap_json(Some("host-1"), HOST_PROTOCOL_MAJOR, Some(&[BOOTSTRAP_CAPABILITY])),
+        );
+        let backend = RemoteSessionBackend::new(connection.clone());
+        backend.bootstrap().unwrap();
+        let params = HashMap::from([("session_id".to_owned(), "s1".to_owned())]);
+        assert!(backend
+            .resource_request("browserLiveFrame", &params, Vec::new())
+            .is_err());
+        assert!(backend
+            .resource_request("browserTakeover", &params, br#"{"sessionID":"s1"}"#.to_vec())
+            .is_err());
+        assert_eq!(connection.calls().len(), 1);
+
+        let connection = ScriptedConnection::new();
+        let generation = connection.generation(1);
+        add_bootstrap(
+            &connection,
+            generation,
+            bootstrap_json(
+                Some("host-1"),
+                HOST_PROTOCOL_MAJOR,
+                Some(&[BOOTSTRAP_CAPABILITY, "browser.live.read", "browser.takeover"]),
+            ),
+        );
+        // The long-poll wait is clamped inside the backend's read deadline.
+        let frame_query = vec![
+            ("session_id".to_owned(), "s1".to_owned()),
+            ("after_seq".to_owned(), "4".to_owned()),
+            ("wait_ms".to_owned(), "6000".to_owned()),
+        ];
+        connection.push(reply_step(
+            expected_read(generation, "/mobile/browser-live/frame", frame_query.clone()),
+            generation,
+            200,
+            br#"{"sessionID":"s1","seq":5,"jpegBase64":"/9j/","width":10,"height":10}"#.to_vec(),
+        ));
+        connection.push(reply_step(
+            expected_read(generation, "/mobile/browser-live/frame", frame_query),
+            generation,
+            410,
+            br#"{"error":"the browser connection closed","code":"browser_closed"}"#.to_vec(),
+        ));
+        let take = json!({"sessionID":"s1","leaseSeconds":600});
+        connection.push(reply_step(
+            expected_effect(generation, "/mobile/browser-takeover", take.clone()),
+            generation,
+            409,
+            br#"{"error":"another Controller has control","code":"control_held"}"#.to_vec(),
+        ));
+        let input = json!({"sessionID":"s1","leaseID":"l1","events":[{"kind":"text","value":"hi"}]});
+        connection.push(reply_step(
+            expected_effect(generation, "/mobile/browser-live/input", input.clone()),
+            generation,
+            200,
+            br#"{"accepted":1}"#.to_vec(),
+        ));
+        let backend = RemoteSessionBackend::new(connection.clone());
+        backend.bootstrap().unwrap();
+        let frame_params = HashMap::from([
+            ("session_id".to_owned(), "s1".to_owned()),
+            ("after_seq".to_owned(), "4".to_owned()),
+            ("wait_ms".to_owned(), "25000".to_owned()),
+        ]);
+        let frame: Value = serde_json::from_slice(
+            &backend
+                .resource_request("browserLiveFrame", &frame_params, Vec::new())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(frame["seq"], 5);
+        let closed: Value = serde_json::from_slice(
+            &backend
+                .resource_request("browserLiveFrame", &frame_params, Vec::new())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(closed["hostStatus"], 410);
+        let held: Value = serde_json::from_slice(
+            &backend
+                .resource_request("browserTakeover", &params, serde_json::to_vec(&take).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(held["hostStatus"], 409);
+        assert!(backend
+            .resource_request("browserLiveInput", &params, serde_json::to_vec(&input).unwrap())
+            .is_ok());
+        // A non-object body never leaves the Controller.
+        assert!(backend
+            .resource_request("browserLiveInput", &params, b"[]".to_vec())
+            .is_err());
+        assert_eq!(connection.remaining(), 0);
     }
 
     #[test]

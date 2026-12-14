@@ -95,7 +95,7 @@ cleanup() {
       AGENT_BROWSER_SESSION="$sess" AGENT_BROWSER_NATIVE=1 \
       "$ENGINE" close >/dev/null 2>&1 || true
   done
-  for sess in vb-session-a vb-session-b; do
+  for sess in vb-session-a vb-session-b vb-session-c; do
     UNPEEL_HOME="$SCRATCH" UNPEEL_BROWSER_BIN="$ENGINE" \
       "$HOST_BIN" __browser_cleanup__ "$sess" >/dev/null 2>&1 || true
   done
@@ -238,6 +238,54 @@ for _ in 1 2 3 4 5; do
 done
 [ ! -e "$owner_pid_file" ] || fail "project browser stayed alive after its final tab closed"
 pass "one project window, independent pinned tabs, per-tab close, session artifact"
+
+# --- 5b. logins stick while site rules are set --------------------------------
+step "site-rule login jar"
+sess=vb-session-c
+mkdir -p "$SCRATCH/app-sessions/$sess"
+printf '%s\n' \
+  "{\"session\":{\"id\":\"$sess\",\"project_id\":\"vb-proj\",\"label\":\"t\",\"custom_title\":false,\"command\":\"claude\",\"created_at\":1},\"cwd\":\"/tmp\",\"state\":\"running\",\"pid\":1,\"exit_code\":null,\"heartbeat_at\":1,\"updated_at\":1}" \
+  > "$SCRATCH/app-sessions/$sess/manifest.json"
+python3 - "$SCRATCH/app-state.json" <<'EOF'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["browser_access"]["vb-session-c"] = "on"
+d["browser_settings"] = {"allowed_domains": "example.com", "profile_mode": "project"}
+json.dump(d, open(p, "w"))
+EOF
+session_engine() { # drive vb-session-c's own engine daemon directly
+  UNPEEL_HOME="$SCRATCH" AGENT_BROWSER_NATIVE=1 AGENT_BROWSER_SESSION="unpeel-$sess" \
+    AGENT_BROWSER_SOCKET_DIR="$SCRATCH/browser/sockets" \
+    AGENT_BROWSER_ALLOWED_DOMAINS=example.com NO_COLOR=1 "$ENGINE" "$@"
+}
+call() { printf '%s\n' "$1" | mcp "$sess"; }
+opened="$(call '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_open","arguments":{"url":"https://example.com"}}}')"
+echo "$opened" | grep -q '"isError":true' && fail "open under site rules failed: $opened"
+session_engine eval "document.cookie='vb_jar=kept; max-age=86400; path=/'" >/dev/null 2>&1 \
+  || fail "could not plant the login cookie"
+call '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browser_close","arguments":{}}}' >/dev/null
+jar="$(find "$SCRATCH/browser/projects" -name site-logins.bin -print -quit)"
+[ -n "$jar" ] || fail "no site-login jar was written on close"
+grep -q "vb_jar" "$jar" && fail "site-login jar is not encrypted"
+leftover="$(find "$SCRATCH/browser/projects" -path "$SCRATCH/browser/projects/*/tmp/*" -type f)"
+[ -z "$leftover" ] || fail "state snapshot left on disk: $leftover"
+call '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_open","arguments":{"url":"https://example.com"}}}' >/dev/null
+kept="$(session_engine eval "document.cookie" 2>/dev/null | head -1)"
+echo "$kept" | grep -q "vb_jar=kept" || fail "login did not survive a browser restart under site rules: $kept"
+blocked="$(call '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"browser_open","arguments":{"url":"https://www.wikipedia.org"}}}')"
+echo "$blocked" | grep -q '"isError":true' || fail "site rules stopped applying: $blocked"
+call '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"browser_close","arguments":{}}}' >/dev/null
+count_daemons() {
+  { ps eww -axo pid,command 2>/dev/null || true; } \
+    | { grep "[A]GENT_BROWSER_SESSION=unpeel-$sess " || true; } \
+    | { grep "AGENT_BROWSER_SOCKET_DIR=$SCRATCH/browser/sockets" || true; } | wc -l | tr -d ' '
+}
+for _ in 1 2 3 4 5 6 7 8 9 10; do # a closed daemon may take a moment to exit
+  orphans="$(count_daemons)"; [ "$orphans" = "0" ] && break; sleep 0.5
+done
+[ "$orphans" = "0" ] || fail "$orphans engine daemon(s) for $sess outlived browser_close: $(ps eww -axo pid,lstart,command | grep "[A]GENT_BROWSER_SESSION=unpeel-$sess " | grep "SOCKET_DIR=$SCRATCH/" | cut -c1-140)"
+pass "logins stick under site rules (encrypted cookie jar, allowed sites only)"
 
 # --- 6. optional provider-owned remote CDP -----------------------------------
 if [ -n "${UNPEEL_TEST_REMOTE_CDP_URL:-}" ]; then

@@ -51,6 +51,9 @@ enum ChromeIcon: String, CaseIterable {
     /// Phosphor "globe" (line) — local-site links everywhere they surface
     /// (project row, collapsed-sidebar chip, URL menus, the detected toast).
     case globe
+    /// A browser window (title bar with two dots) — the pane-header Browser
+    /// Live button: this Session's agent browser is open.
+    case browserWindow
     // Settings sidebar tab icons — Phosphor fill glyphs rendered with the
     // same glass gradient as the sidebar folder/gear marks.
     /// Phosphor "circle-half" — Settings ▸ Appearance.
@@ -193,6 +196,9 @@ enum ChromeIcon: String, CaseIterable {
         // Same square with a horizontal divider — pane-header Split Pane Down.
         case .splitPaneDown:
             return ##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 256 256"><rect width="256" height="256" fill="none"/><rect x="48" y="48" width="160" height="160" rx="8" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><line x1="48" y1="128" x2="208" y2="128" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/></svg>"##
+        // Browser window (line): frame, title-bar divider, two window dots.
+        case .browserWindow:
+            return ##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 256 256"><rect width="256" height="256" fill="none"/><rect x="32" y="48" width="192" height="160" rx="12" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><line x1="32" y1="96" x2="224" y2="96" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><circle cx="64" cy="72" r="10" fill="#FFFFFF"/><circle cx="96" cy="72" r="10" fill="#FFFFFF"/></svg>"##
         // Phosphor "globe" (line) — local-site link mark.
         case .globe:
             return ##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 256 256"><rect width="256" height="256" fill="none"/><circle cx="128" cy="128" r="96" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><path d="M168,128c0,64-40,96-40,96s-40-32-40-96,40-96,40-96S168,64,168,128Z" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><line x1="37.46" y1="96" x2="218.54" y2="96" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><line x1="37.46" y1="160" x2="218.54" y2="160" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/></svg>"##
@@ -274,7 +280,7 @@ enum ChromeIcon: String, CaseIterable {
             )
         case .settingsBrowser:
             return Self.glassSVG(
-                path: ##"M128,24h0A104,104,0,1,0,232,128,104.12,104.12,0,0,0,128,24Zm78.36,64H170.71a135.28,135.28,0,0,0-22.3-45.6A88.29,88.29,0,0,1,206.37,88ZM216,128a87.61,87.61,0,0,1-3.33,24H174.16a157.44,157.44,0,0,0,0-48h38.51A87.61,87.61,0,0,1,216,128ZM128,43a115.27,115.27,0,0,1,26,45H102A115.11,115.11,0,0,1,128,43ZM102,168H154a115.11,115.11,0,0,1-26,45A115.27,115.27,0,0,1,102,168Zm-3.9-16a140.84,140.84,0,0,1,0-48h59.88a140.84,140.84,0,0,1,0,48Zm50.35,61.6a135.28,135.28,0,0,0,22.3-45.6h35.66A88.29,88.29,0,0,1,148.41,213.6Z"##,
+                path: ##"M40,40H216A16,16,0,0,1,232,56V200A16,16,0,0,1,216,216H40A16,16,0,0,1,24,200V56A16,16,0,0,1,40,40ZM44,100V196H212V100Z"##,
                 gradientID: "settingsBrowserGlass",
                 inverted: inverted
             )
@@ -378,6 +384,7 @@ struct ChromeIconView: View {
         case .splitPanes, .splitPane: return "rectangle.split.2x1"
         case .splitPaneDown: return "rectangle.split.1x2"
         case .globe: return "globe"
+        case .browserWindow: return "macwindow"
         case .settingsAppearance: return "circle.righthalf.filled"
         case .quickPreset: return "cursorarrow.click.2"
         case .settingsAgents: return "sparkles"
@@ -391,7 +398,7 @@ struct ChromeIconView: View {
         case .settingsMCP: return "powerplug"
         case .settingsSessions: return "bubble.left.and.bubble.right"
         case .settingsComputer: return "cursorarrow.click"
-        case .settingsBrowser: return "globe"
+        case .settingsBrowser: return "macwindow"
         case .settingsGit, .settingsWorktrees: return "arrow.triangle.branch"
         case .settingsAdvanced: return "terminal"
         }

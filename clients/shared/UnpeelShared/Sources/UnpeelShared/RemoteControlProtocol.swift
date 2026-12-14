@@ -5,7 +5,7 @@ import Security
 public enum RemoteControlProtocol {
     public static let version = 1
     public static let hostMajorVersion = 1
-    public static let hostMinorVersion = 27
+    public static let hostMinorVersion = 28
     public static let gitSettingsReadCapability = "settings.git.read"
     public static let gitSettingsSetCapability = "settings.git.set"
     public static let resumableArtifactUploadCapability = "artifact.upload.resumable"
@@ -786,6 +786,12 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
     public let phoneFitColumns: Int?
     public let phoneFitRows: Int?
     public let phoneFitSinceUnixMs: Int64?
+    /// The Session's agent browser is running (Browser Live, minor 28), so a
+    /// Controller can offer the live view. Additive; false on older Hosts.
+    public let browserOpen: Bool
+    /// The agent's pending request for a person to take over its browser
+    /// (`browser_request_takeover`). Additive; nil on older Hosts.
+    public let browserTakeoverReason: String?
     /// Latest persisted App alert when it is the Session's newest activity.
     /// Additive so older Hosts/Controllers simply omit or ignore it.
     public let latestAlertBody: String?
@@ -827,6 +833,8 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         phoneFitColumns: Int? = nil,
         phoneFitRows: Int? = nil,
         phoneFitSinceUnixMs: Int64? = nil,
+        browserOpen: Bool = false,
+        browserTakeoverReason: String? = nil,
         latestAlertBody: String? = nil,
         latestAlertAtUnixMs: Int64? = nil,
         cwd: String? = nil
@@ -860,6 +868,8 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         self.phoneFitColumns = phoneFitColumns
         self.phoneFitRows = phoneFitRows
         self.phoneFitSinceUnixMs = phoneFitSinceUnixMs
+        self.browserOpen = browserOpen
+        self.browserTakeoverReason = browserTakeoverReason
         self.latestAlertBody = latestAlertBody
         self.latestAlertAtUnixMs = latestAlertAtUnixMs
         self.cwd = cwd
@@ -877,6 +887,7 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         case spinnerColorHex
         case hostStartedAtUnixMs
         case phoneFitColumns, phoneFitRows, phoneFitSinceUnixMs
+        case browserOpen, browserTakeoverReason
         case latestAlertBody, latestAlertAtUnixMs
         case cwd
         case activitySource
@@ -915,6 +926,8 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         phoneFitColumns = try c.decodeIfPresent(Int.self, forKey: .phoneFitColumns)
         phoneFitRows = try c.decodeIfPresent(Int.self, forKey: .phoneFitRows)
         phoneFitSinceUnixMs = try c.decodeIfPresent(Int64.self, forKey: .phoneFitSinceUnixMs)
+        browserOpen = try c.decodeIfPresent(Bool.self, forKey: .browserOpen) ?? false
+        browserTakeoverReason = try c.decodeIfPresent(String.self, forKey: .browserTakeoverReason)
         latestAlertBody = try c.decodeIfPresent(String.self, forKey: .latestAlertBody)
         latestAlertAtUnixMs = try c.decodeIfPresent(Int64.self, forKey: .latestAlertAtUnixMs)
         cwd = try c.decodeIfPresent(String.self, forKey: .cwd)

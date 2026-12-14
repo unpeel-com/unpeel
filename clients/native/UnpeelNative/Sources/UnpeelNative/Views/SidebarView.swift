@@ -1143,6 +1143,7 @@ extension SessionRowView: @MainActor Equatable {
             && lhs.agentAccessRole == rhs.agentAccessRole
             && (lhs.onMoveToProjectSidebar == nil) == (rhs.onMoveToProjectSidebar == nil)
             && (lhs.onMoveToMainArea == nil) == (rhs.onMoveToMainArea == nil)
+            && (lhs.onWatchBrowser == nil) == (rhs.onWatchBrowser == nil)
     }
 }
 
@@ -1737,6 +1738,9 @@ struct ProjectNodeView: View {
                     store.applySchedule(edit, schedule)
                 }
             },
+            onWatchBrowser: store.sessionCanWatchBrowser(session.id)
+                ? { store.openBrowserLive(session.id) }
+                : nil,
             agentAccessRole: store.canSetAgentAccess(session.id)
                 ? store.agentAccessRole(for: session.id)
                 : nil,
@@ -2946,6 +2950,9 @@ struct SessionRowView: View {
     /// is the flyout's range pick: entry count, or 0 for the whole conversation.
     var onCopyTranscript: (String, Int) -> Void = { _, _ in }
     var onSchedule: (SessionSchedulesModel.Edit, SessionSchedule) -> Void = { _, _ in }
+    /// Opens the Browser Live sheet; nil hides "Watch browser" (not a live
+    /// agent Session, or its Host does not advertise `browser.live.read`).
+    var onWatchBrowser: (() -> Void)? = nil
     /// This agent session's Agent access role (Read / Write / Create &
     /// remove); nil hides the submenu (not an agent, or not this Mac's Host).
     var agentAccessRole: McpRole? = nil
@@ -3214,6 +3221,12 @@ struct SessionRowView: View {
         Divider()
         if let agentAccessRole {
             agentAccessMenu(current: agentAccessRole)
+        }
+        if let onWatchBrowser {
+            Button("Watch browser") {
+                onWatchBrowser()
+            }
+            .help("See this agent's browser live and take control of it")
         }
         if sessionRowShowsCopyTranscript(session: session, paneItems: paneItems) {
             copyTranscriptMenu(sessionID: session.id)

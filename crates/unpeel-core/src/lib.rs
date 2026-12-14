@@ -17,6 +17,10 @@ pub mod app_state;
 #[cfg(feature = "native-host")]
 pub mod browser_engine;
 #[cfg(feature = "native-host")]
+pub mod browser_live;
+#[cfg(feature = "native-host")]
+pub(crate) mod browser_logins;
+#[cfg(feature = "native-host")]
 pub mod browser_mcp;
 #[cfg(feature = "native-host")]
 pub mod controller_api;

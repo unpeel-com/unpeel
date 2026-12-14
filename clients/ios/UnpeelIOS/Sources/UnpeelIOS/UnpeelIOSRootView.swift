@@ -83,6 +83,19 @@ public struct UnpeelIOSRootView: View {
                     )
                     .presentationDragIndicator(.visible)
                 }
+            case .browserLive:
+                if let session = store.selectedSession {
+                    BrowserLiveView(
+                        client: store.client,
+                        sessionID: session.id,
+                        sessionTitle: session.title,
+                        canTakeOver: store.supportsBrowserTakeover,
+                        onClose: { store.topBarSheet = nil }
+                    )
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .interactiveDismissDisabled(false)
+                }
             case .textSelection:
                 if let payload = store.terminalTextSelection {
                     TerminalTextSelectionSheet(payload: payload) {

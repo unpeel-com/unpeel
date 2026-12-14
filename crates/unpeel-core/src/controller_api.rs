@@ -1551,6 +1551,9 @@ fn route_uncached(
     if let Some(response) = crate::host_resources::route(request) {
         return Some(response);
     }
+    if let Some(response) = crate::browser_live::route(request) {
+        return Some(response);
+    }
     let body = match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/mobile/bootstrap") => match bootstrap {
             Some(context) => bootstrap_body(context),

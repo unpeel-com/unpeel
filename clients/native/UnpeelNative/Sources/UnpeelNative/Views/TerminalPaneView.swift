@@ -1133,6 +1133,20 @@ struct TerminalPaneContainer: View {
             .overlay(alignment: .topTrailing) {
                 paneCornerControls(for: entry)
             }
+            .overlay(alignment: .topTrailing) {
+                // Browser card: non-modal and never takes focus, so typing
+                // keeps going to the terminal while it shows.
+                if store.browserPeekSessionID == entry.id, store.sessionHasOpenBrowser(entry.id) {
+                    BrowserPeekCard(
+                        store: store,
+                        sessionID: entry.id,
+                        askReason: store.sessionBrowserTakeoverReason(entry.id)
+                    )
+                    .padding(.top, 8)
+                    .padding(.trailing, 10)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
             .overlay {
                 if let approval = store.pendingMcpApproval(forSessionID: entry.id) {
                     McpApprovalPaneOverlay(
@@ -1447,6 +1461,17 @@ struct TerminalPaneContainer: View {
                             showsLocalViewers: isOwnLocalScope,
                             fittedGrid: isLocalMachineScope ? store.phoneResizeOverrides[entry.id] : nil,
                             onFitToDesktop: { store.clearPhoneResizeOverride(for: entry.id) }
+                        )
+                    }
+                    // Browser Live: a browser-window button while this
+                    // Session's agent browser is running, with a dropdown
+                    // (thumbnail, Take over, Open browser). Always visible,
+                    // not hover-gated, and dotted while the agent asks.
+                    if let id = entry?.id, store.sessionHasOpenBrowser(id) {
+                        BrowserPaneButton(
+                            store: store,
+                            sessionID: id,
+                            askReason: store.sessionBrowserTakeoverReason(id)
                         )
                     }
                     // Same verbs as Session ▸ Split Pane Right (⌘D) / Down
@@ -1802,6 +1827,12 @@ struct TerminalPaneContainer: View {
                 )
                 transcriptItem.submenu = transcriptMenu
                 menu.addItem(transcriptItem)
+            }
+
+            if store.sessionCanWatchBrowser(entry.id) {
+                menu.addItem(controller.item("Watch browser") {
+                    store.openBrowserLive(entry.id)
+                })
             }
 
             menu.addItem(controller.item("Copy session ID") {

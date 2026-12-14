@@ -29,6 +29,9 @@ native-host = [
     "dep:md5",
     "dep:portable-pty",
     "dep:anyhow",
+    "dep:aes-gcm",
+    "dep:jpeg-decoder",
+    "dep:jpeg-encoder",
     "dep:rcgen",
     "dep:ring",
     "dep:rustls",
@@ -57,6 +60,10 @@ sha1 = { version = "0.10", optional = true }
 ring = { version = "0.17", optional = true }
 webpki-roots = { version = "0.26", optional = true }
 sha2 = { version = "0.10", optional = true }
+aes-gcm = { version = "0.10.3", optional = true, features = ["aes", "alloc"] }
+# Browser Live compact frames for relay viewers (pure Rust).
+jpeg-decoder = { version = "0.3", optional = true, default-features = false }
+jpeg-encoder = { version = "0.6", optional = true }
 md5 = { version = "0.7", optional = true }
 semver = { version = "1", optional = true }
 

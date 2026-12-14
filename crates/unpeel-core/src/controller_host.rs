@@ -1874,6 +1874,15 @@ fn session_summary_with_menu_attention(
             value["phoneFitRows"] = fit.rows.into();
             value["phoneFitSinceUnixMs"] = fit.since_unix_ms.into();
         }
+        // The Session's agent browser is running (Browser Live, minor 27).
+        // Additive and present only when true; older Controllers ignore it.
+        if crate::browser_live::browser_open(&manifest.session.id) {
+            value["browserOpen"] = true.into();
+            // The agent asked a person to take over (browser_request_takeover).
+            if let Some(reason) = crate::browser_live::takeover_request_reason(&manifest.session.id) {
+                value["browserTakeoverReason"] = reason.into();
+            }
+        }
     }
     if let Some(alert) = latest_alert {
         if let Some(body) = alert.message.as_deref() {

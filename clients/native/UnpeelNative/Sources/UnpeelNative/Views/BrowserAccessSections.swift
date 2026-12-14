@@ -2,7 +2,7 @@
 //  BrowserAccessSections.swift
 //  UnpeelNative
 //
-//  The Browser half of Settings ▸ Agent access.
+//  Settings ▸ Browser.
 //
 
 import SwiftUI
@@ -13,6 +13,20 @@ import SwiftUI
 /// `__browser_mcp__` host gate — one global setting, no per-session
 /// override), approvals, options, and site rules.
 struct BrowserAccessSections: View {
+    static func profileModeDescription(_ mode: String) -> String {
+        switch mode {
+        case "project":
+            return "One window per project; every session gets its own tab and all share "
+                + "cookies and logins. Other projects stay separate."
+        case "workspace":
+            return "One window for every project in this workspace; sign in to an account "
+                + "once and every session can use it."
+        default:
+            return "Each session gets a separate browser; its cookies and logins vanish "
+                + "when that browser closes."
+        }
+    }
+
     @ObservedObject var store: UnpeelStore
 
     /// The Host's published engine state (`serve.json.browserEngine`,
@@ -30,6 +44,7 @@ struct BrowserAccessSections: View {
                 }
             defaultSection
             approvalsSection
+            BrowserProfilesSection(store: store)
             optionsSection
             siteRulesSection
         }
@@ -97,50 +112,16 @@ struct BrowserAccessSections: View {
                 }
             }
 
-            LabeledContent {
-                Picker(
-                    "",
-                    selection: Binding(
-                        get: { store.browserSettings.keepsProjectProfile },
-                        set: { keep in
-                            store.updateBrowserSettings {
-                                $0.profileMode = keep ? "project" : "session"
-                            }
-                        }
-                    )
-                ) {
-                    Text("Separate per session").tag(false)
-                    Text("Shared project window").tag(true)
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .fixedSize()
-            } label: {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Browser scope")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.foreground)
-                    Text(store.browserSettings.keepsProjectProfile
-                        ? "One window per project; every session gets its own tab and all share "
-                            + "cookies and logins. Other projects stay separate."
-                        : "Each session gets a separate browser; its cookies and logins vanish "
-                            + "when that browser closes.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.mutedForeground)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
             if store.browserSettings.keepsProjectProfile {
                 LabeledContent {
                     Button("Clear…") { store.clearBrowserProfiles() }
                         .controlSize(.small)
                 } label: {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Clear project browser data")
+                        Text("Clear saved browser data")
                             .font(.system(size: 13))
                             .foregroundStyle(Theme.foreground)
-                        Text("Deletes saved project profiles (logins, cookies). Open project "
+                        Text("Deletes saved browser profiles and logins. Open browser "
                             + "windows keep theirs until every session tab closes.")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.mutedForeground)

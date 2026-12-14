@@ -734,6 +734,7 @@ const BROWSER_ACTIONS: &[&str] = &[
     "wait",
     "scroll",
     "console",
+    "request_takeover",
     "close",
     "context",
 ];

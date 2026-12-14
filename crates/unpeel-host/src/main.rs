@@ -258,6 +258,15 @@ fn main() {
         }
     }
 
+    if args.first().map(String::as_str) == Some("__browser_profiles__") {
+        args.remove(0);
+        if let Err(error) = unpeel_core::browser_mcp::run_profiles(&args) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if args.first().map(String::as_str) == Some("__transcript__") {
         args.remove(0);
         if let Err(error) = transcripts::run_cli(&args) {

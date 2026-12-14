@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const HOST_PROTOCOL_MAJOR: u16 = 1;
-pub const HOST_PROTOCOL_MINOR: u16 = 27;
+pub const HOST_PROTOCOL_MINOR: u16 = 28;
 
 pub const NATIVE_HOST_CAPABILITIES: &[&str] = &[
     "approval.answer",
@@ -64,6 +64,8 @@ pub const NATIVE_HOST_CAPABILITIES: &[&str] = &[
     "session.output.snapshot",
     "schedules.read",
     "schedules.set",
+    "browser.live.read",
+    "browser.takeover",
 ];
 
 pub const HEADLESS_HOST_CAPABILITIES: &[&str] = &[
@@ -114,6 +116,8 @@ pub const HEADLESS_HOST_CAPABILITIES: &[&str] = &[
     "session.output.snapshot",
     "schedules.read",
     "schedules.set",
+    "browser.live.read",
+    "browser.takeover",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

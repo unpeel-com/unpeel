@@ -113,6 +113,194 @@ pub fn run_cleanup(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `unpeel-host __browser_profiles__ info|open|delete <root> …`: the
+/// Settings ▸ Browser ▸ Profiles helper the native app runs against its
+/// own workspace home. `info <root>…` prints one JSON object per root
+/// (exists, running, last used, recent sites); `open <root> [url]` shows that
+/// profile's browser window with a new tab so a person can sign in by hand;
+/// `delete <root>` removes a profile's folder and login jar once nothing
+/// uses it.
+pub fn run_profiles(args: &[String]) -> Result<(), String> {
+    const USAGE: &str =
+        "Usage: unpeel-host __browser_profiles__ info <root>... | open <root> [url] | delete <root>";
+    let verb = args.first().map(String::as_str).ok_or(USAGE)?;
+    let roots: Vec<&str> = args[1..]
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .collect();
+    match verb {
+        "info" => {
+            let items: Vec<Value> = roots.iter().map(|root| profile_info(root)).collect();
+            println!("{}", Value::Array(items));
+            Ok(())
+        }
+        "open" => {
+            let root = roots.first().ok_or(USAGE)?;
+            let url = roots.get(1).copied().unwrap_or("about:blank");
+            open_profile_for_sign_in(root, url)?;
+            println!("{}", json!({ "opened": true }));
+            Ok(())
+        }
+        "delete" => {
+            let root = roots.first().ok_or(USAGE)?;
+            delete_profile(root)?;
+            println!("{}", json!({ "deleted": true }));
+            Ok(())
+        }
+        _ => Err(USAGE.to_string()),
+    }
+}
+
+fn profile_info(root: &str) -> Value {
+    let scope = scope_for_root(root);
+    let exists = scope.profile_dir.is_dir();
+    let preferences = scope.profile_dir.join("Default").join("Preferences");
+    let last_used = std::fs::metadata(&preferences)
+        .or_else(|_| std::fs::metadata(&scope.profile_dir))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|age| age.as_secs());
+    json!({
+        "root": root,
+        "exists": exists,
+        "running": live_engine_daemon_pid(&scope.owner_session_key).is_some(),
+        "lastUsed": last_used,
+        "sites": recent_profile_sites(&preferences),
+    })
+}
+
+/// The sites a profile used most, from Chrome's site-engagement scores in
+/// `Default/Preferences` (plain JSON; cookies themselves stay encrypted).
+fn recent_profile_sites(preferences: &Path) -> Vec<String> {
+    let Some(value) = std::fs::read(preferences)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+    else {
+        return Vec::new();
+    };
+    let Some(entries) = value
+        .pointer("/profile/content_settings/exceptions/site_engagement")
+        .and_then(Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let mut scored: Vec<(f64, String)> = entries
+        .iter()
+        .filter_map(|(pattern, entry)| {
+            let origin = pattern.split(',').next()?.trim();
+            let host = origin
+                .strip_prefix("https://")
+                .or_else(|| origin.strip_prefix("http://"))?;
+            let host = host.split(':').next()?.trim_start_matches("www.");
+            if host.is_empty() {
+                return None;
+            }
+            let score = entry
+                .pointer("/setting/rawScore")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            Some((score, host.to_string()))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut sites: Vec<String> = Vec::new();
+    for (_, host) in scored {
+        if !sites.contains(&host) {
+            sites.push(host);
+        }
+        if sites.len() == 8 {
+            break;
+        }
+    }
+    sites
+}
+
+fn open_profile_for_sign_in(root: &str, url: &str) -> Result<(), String> {
+    if !(url == "about:blank" || url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only http(s) addresses can be opened.".into());
+    }
+    if remote_cdp_configured() {
+        return Err(
+            "This Host's agent browser is provided by a remote browser service; sign in there."
+                .into(),
+        );
+    }
+    let mut options = load_options();
+    if !options.settings.allowed_domains.trim().is_empty() {
+        return Err("Site rules are on, so agents get a fresh browser that restores saved \
+logins instead of this profile. Sign in by taking over the agent's browser."
+            .into());
+    }
+    let binary = resolve_engine_binary()?;
+    let scope = scope_for_root(root);
+    std::fs::create_dir_all(&scope.profile_dir).map_err(|error| {
+        format!(
+            "Could not create the browser profile at {}: {error}",
+            scope.profile_dir.display()
+        )
+    })?;
+    let _lock = acquire_project_browser_lock(&scope)?;
+    reap_orphaned_project_chrome(&scope);
+    clear_stale_engine_state(&format!("project-{}", scope.key), Some(&scope.profile_dir));
+    let was_running = live_engine_daemon_pid(&scope.owner_session_key).is_some();
+    if was_running && !options.settings.headed {
+        return Err("This profile's browser is running hidden (Show browser window is off). \
+Turn the window on, or sign in by taking over the agent's browser."
+            .into());
+    }
+    // Signing in needs a window, whatever the hidden-window setting says.
+    options.settings.headed = true;
+    exec_project_owner(&binary, &scope, &options, &["tab".into(), "new".into(), url.into()])?;
+    if !was_running {
+        let _ = exec_project_owner(
+            &binary,
+            &scope,
+            &options,
+            &["stream".into(), "disable".into()],
+        );
+    }
+    trace(&format!("profile open root={} url={url}", scope.safe_root));
+    Ok(())
+}
+
+fn delete_profile(root: &str) -> Result<(), String> {
+    let scope = scope_for_root(root);
+    let browser_root = crate::app_paths::unpeel_home().join("browser");
+    if scope.safe_root.is_empty()
+        || !scope.profile_dir.starts_with(browser_root.join("profiles"))
+        || !scope.state_dir.starts_with(browser_root.join("projects"))
+    {
+        return Err("Not a browser profile.".into());
+    }
+    let _lock = acquire_project_browser_lock(&scope)?;
+    if project_has_live_members(&scope) {
+        return Err("A running Session is using this profile. Close its browser first.".into());
+    }
+    if let Some(pid) = live_engine_daemon_pid(&scope.owner_session_key) {
+        if let Ok(binary) = resolve_engine_binary() {
+            let _ = exec_project_owner(&binary, &scope, &load_options(), &["close".into()]);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pid_is_alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if pid_is_alive(pid) {
+            return Err("This profile's browser is still closing. Try again in a moment.".into());
+        }
+        remove_engine_sidecars(&scope.owner_session_key);
+    }
+    for dir in [&scope.profile_dir, &scope.state_dir] {
+        if dir.exists() {
+            std::fs::remove_dir_all(dir)
+                .map_err(|error| format!("Could not remove {}: {error}", dir.display()))?;
+        }
+    }
+    trace(&format!("profile delete root={}", scope.safe_root));
+    Ok(())
+}
+
 fn handle_message(message: &Value) -> Option<Value> {
     let method = message.get("method").and_then(Value::as_str)?;
     let id = match message.get("id") {
@@ -220,7 +408,73 @@ pub(crate) fn tools_call(params: &Value) -> Result<Value, Value> {
     }
 }
 
+/// Tools that act on the page. While a person holds this Session's takeover
+/// lease (`browser_live`), these refuse instead of racing the human; reads
+/// (snapshot, get, screenshot, console) still answer.
+const TAKEOVER_BLOCKED_TOOLS: &[&str] = &[
+    "browser_open",
+    "browser_click",
+    "browser_fill",
+    "browser_type",
+    "browser_press",
+    "browser_scroll",
+    "browser_close",
+];
+
+pub(crate) const HUMAN_TAKEOVER_MESSAGE: &str = "blocked: human_takeover — a person has taken \
+control of this browser from Unpeel (for example to sign in or solve a check). Do not retry in \
+a loop: wait for them to return control, then browser_snapshot to see what changed.";
+
 pub(crate) fn run_tool(name: &str, arguments: &Value) -> Result<String, String> {
+    if TAKEOVER_BLOCKED_TOOLS.contains(&name) {
+        if let Ok(session_id) = caller_session_id() {
+            if crate::browser_live::takeover_blocks_agent(&session_id) {
+                return Err(HUMAN_TAKEOVER_MESSAGE.into());
+            }
+        }
+    }
+    // A browser this call is about to start: its live stream gets switched
+    // off right after launch unless a person is watching.
+    let fresh_session = caller_session_id()
+        .ok()
+        .filter(|session_id| name != "browser_close" && live_daemon_pid(session_id).is_none());
+    let logins = crate::browser_logins::SiteLogins::for_caller(name);
+    if let Some(logins) = &logins {
+        logins.restore_if_fresh();
+    }
+    let result = dispatch_tool(name, arguments);
+    if let Some(session_id) = fresh_session {
+        quiet_stream_if_unwatched(&session_id);
+    }
+    if let (Some(logins), Ok(_)) = (&logins, &result) {
+        logins.save_after(name);
+    }
+    result
+}
+
+/// The engine streams every daemon's pinned tab on an unauthenticated
+/// loopback WebSocket by default. Browser Live switches it on only while a
+/// Controller watches, so a newly started daemon turns it off here.
+fn quiet_stream_if_unwatched(session_id: &str) {
+    if live_daemon_pid(session_id).is_none() || crate::browser_live::being_watched(session_id) {
+        return;
+    }
+    let Ok(binary) = resolve_engine_binary() else { return };
+    let result = exec_engine_with(
+        &binary,
+        session_id,
+        &["stream".to_string(), "disable".to_string()],
+        10_000,
+    );
+    if let Err(error) = result {
+        trace(&format!(
+            "stream-disable session={session_id} failed: {}",
+            compact_one_line(&error)
+        ));
+    }
+}
+
+fn dispatch_tool(name: &str, arguments: &Value) -> Result<String, String> {
     match name {
         "browser_open" => tool_open(arguments),
         "browser_snapshot" => tool_snapshot(arguments),
@@ -233,6 +487,7 @@ pub(crate) fn run_tool(name: &str, arguments: &Value) -> Result<String, String> 
         "browser_wait" => tool_wait(arguments),
         "browser_scroll" => tool_scroll(arguments),
         "browser_console" => tool_console(arguments),
+        "browser_request_takeover" => tool_request_takeover(arguments),
         "browser_close" => tool_close(arguments),
         _ => Err(format!("Unknown tool: {name}")),
     }
@@ -382,7 +637,7 @@ fn request_browser_approval(session_id: &str) -> Result<bool, String> {
     Ok(response.get("approved").and_then(Value::as_bool) == Some(true))
 }
 
-fn caller_session_id() -> Result<String, String> {
+pub(crate) fn caller_session_id() -> Result<String, String> {
     self_session_id().ok_or_else(|| "The calling session is unknown.".to_string())
 }
 
@@ -390,8 +645,8 @@ fn caller_session_id() -> Result<String, String> {
 /// (`theme` for the color scheme, `projects` for the per-project profile
 /// root). Read leniently per call so Settings changes apply to the next
 /// engine invocation without any restart.
-struct BrowserOptions {
-    settings: crate::state::BrowserSettings,
+pub(crate) struct BrowserOptions {
+    pub(crate) settings: crate::state::BrowserSettings,
     auto_add_screenshots_to_gallery: bool,
     /// "dark" / "light" → passed to the engine; anything else (system,
     /// absent) leaves the engine to its own default.
@@ -399,7 +654,7 @@ struct BrowserOptions {
     projects: Vec<crate::state::Project>,
 }
 
-fn load_options() -> BrowserOptions {
+pub(crate) fn load_options() -> BrowserOptions {
     let path = crate::app_paths::unpeel_home().join("app-state.json");
     let value = std::fs::read(&path)
         .ok()
@@ -433,15 +688,28 @@ fn load_options() -> BrowserOptions {
 }
 
 impl BrowserOptions {
-    /// Browser scope for the caller's project tree. Worktree projects resolve
-    /// to their top-level parent, so every Session in that tree shares one
-    /// window/profile while unrelated projects remain isolated.
-    fn project_scope(&self, session_id: &str) -> Option<ProjectBrowserScope> {
-        if self.settings.profile_mode.trim() != "project" {
-            return None;
-        }
+    /// Browser scope for the caller. `"project"`: its project tree (worktree
+    /// projects resolve to their top-level parent), so every Session in that
+    /// tree shares one window/profile while unrelated projects stay
+    /// isolated. `"workspace"`: one window/profile for every project in this
+    /// workspace home, so an account signed in once serves all of them.
+    pub(crate) fn project_scope(&self, session_id: &str) -> Option<ProjectBrowserScope> {
         let manifest = session_host::load_manifest(session_id)?;
-        let root = crate::state::project_tree_root(&self.projects, &manifest.session.project_id);
+        let project_root =
+            crate::state::project_tree_root(&self.projects, &manifest.session.project_id);
+        match self.settings.profile_choice(&project_root) {
+            crate::state::BrowserProfileChoice::Root(root) => Some(scope_for_root(&root)),
+            crate::state::BrowserProfileChoice::Private => None,
+        }
+    }
+}
+
+/// The persistent browser scope (profile folder, login jar, owner daemon)
+/// for one scope root: a project tree root id, the workspace root, or a
+/// named profile's root.
+pub(crate) fn scope_for_root(root: &str) -> ProjectBrowserScope {
+    let root = root.to_string();
+    {
         // Project ids are UUID-like, but sanitize defensively — this becomes
         // a directory name.
         let safe: String = root
@@ -457,7 +725,7 @@ impl BrowserOptions {
         let digest = format!("{:x}", Sha256::digest(root.as_bytes()));
         let key = digest.chars().take(16).collect::<String>();
         let browser_root = crate::app_paths::unpeel_home().join("browser");
-        Some(ProjectBrowserScope {
+        ProjectBrowserScope {
             root_id: root,
             safe_root: safe.clone(),
             key: key.clone(),
@@ -465,17 +733,21 @@ impl BrowserOptions {
             state_dir: browser_root.join("projects").join(&key),
             owner_session_key: format!("unpeel-project-{key}"),
             state_name: format!("unpeel-proj-{safe}"),
-        })
+        }
     }
 }
 
+fn keeps_browsing_data(mode: &str) -> bool {
+    matches!(mode.trim(), "project" | "workspace")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ProjectBrowserScope {
+pub(crate) struct ProjectBrowserScope {
     root_id: String,
     safe_root: String,
     key: String,
     profile_dir: PathBuf,
-    state_dir: PathBuf,
+    pub(crate) state_dir: PathBuf,
     owner_session_key: String,
     state_name: String,
 }
@@ -513,8 +785,13 @@ impl ProjectBrowserScope {
 /// `~/.unpeel/browser/bin/agent-browser` → next to `unpeel-host` (the app
 /// bundle, a compatibility candidate until the repo split) → PATH. A missing
 /// engine names the `unpeel browser install` fix.
-fn resolve_engine_binary() -> Result<PathBuf, String> {
+pub(crate) fn resolve_engine_binary() -> Result<PathBuf, String> {
     crate::browser_engine::resolve(&crate::app_paths::unpeel_home())
+}
+
+/// The Session's engine control socket (`<socket-dir>/unpeel-<id>.sock`).
+pub(crate) fn engine_socket_path(session_id: &str) -> PathBuf {
+    engine_socket_dir().join(format!("{}.sock", engine_session_key(session_id)))
 }
 
 fn engine_session_key(session_id: &str) -> String {
@@ -543,6 +820,12 @@ fn remote_cdp_config_path() -> PathBuf {
     crate::app_paths::unpeel_home()
         .join("browser")
         .join("remote-cdp.json")
+}
+
+/// True unless the Host has no provider-owned CDP browser configured (an
+/// unreadable configuration counts as configured: fail closed).
+pub(crate) fn remote_cdp_configured() -> bool {
+    !matches!(load_remote_cdp_binding(), Ok(None))
 }
 
 fn load_remote_cdp_binding() -> Result<Option<RemoteCdpBinding>, String> {
@@ -999,7 +1282,17 @@ fn ensure_project_browser(
     let _lock = acquire_project_browser_lock(&scope)?;
     reap_orphaned_project_chrome(&scope);
     clear_stale_engine_state(&format!("project-{}", scope.key), Some(&scope.profile_dir));
+    let owner_was_running = live_engine_daemon_pid(&scope.owner_session_key).is_some();
     let output = exec_project_owner(binary, &scope, options, &["get".into(), "cdp-url".into()])?;
+    if !owner_was_running {
+        // No Controller watches the owner daemon's own page; close its stream.
+        let _ = exec_project_owner(
+            binary,
+            &scope,
+            options,
+            &["stream".into(), "disable".into()],
+        );
+    }
     let endpoint = output
         .lines()
         .map(str::trim)
@@ -1118,7 +1411,7 @@ fn remove_singleton_files(dir: &Path) {
 }
 
 /// This session's engine daemon pid, only when that process is still alive.
-fn live_daemon_pid(session_id: &str) -> Option<i32> {
+pub(crate) fn live_daemon_pid(session_id: &str) -> Option<i32> {
     live_engine_daemon_pid(&engine_session_key(session_id))
 }
 
@@ -1257,7 +1550,11 @@ fn close_session_browser(binary: &Path, session_id: &str) -> Result<String, Stri
         .map(|raw| raw.trim().to_string());
     let binding = marker.as_deref().and_then(binding_from_existing_marker);
     let options = load_options();
-    let daemon_alive = live_engine_daemon_pid(&key).is_some();
+    let closing_daemon = live_engine_daemon_pid(&key);
+    let daemon_alive = closing_daemon.is_some();
+    if daemon_alive {
+        crate::browser_logins::save_before_close(binary, session_id, &options);
+    }
     let pinned_target_exists =
         binding.is_some() && engine_socket_dir().join(format!("{key}.target")).is_file();
     let mut close_result = Ok("ok".to_string());
@@ -1302,6 +1599,17 @@ fn close_session_browser(binary: &Path, session_id: &str) -> Result<String, Stri
         );
     }
 
+    // `close` returns before the daemon process has exited, and an exiting
+    // daemon deletes its socket and pid files on the way out. A browser
+    // started for this Session in that window (the very next tool call)
+    // would have its files deleted and be orphaned, so wait for the exit.
+    // Only a liveness probe: nothing is signaled here.
+    if let Some(pid) = closing_daemon {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while pid_is_alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
     remove_engine_sidecars(&key);
     if let Some(project_key) = marker
         .as_deref()
@@ -1497,6 +1805,18 @@ fn exec_engine_with(
     args: &[String],
     timeout_ms: u64,
 ) -> Result<String, String> {
+    exec_engine_input(binary, session_id, args, timeout_ms, None)
+}
+
+/// `exec_engine_with`, optionally feeding `input` to the engine's stdin (the
+/// `batch` command reads its JSON there, which keeps secrets out of argv).
+pub(crate) fn exec_engine_input(
+    binary: &PathBuf,
+    session_id: &str,
+    args: &[String],
+    timeout_ms: u64,
+    input: Option<Vec<u8>>,
+) -> Result<String, String> {
     let socket_dir = engine_socket_dir();
     let downloads_dir = browser_artifacts_dir(session_id).join("downloads");
     let _ = std::fs::create_dir_all(&socket_dir);
@@ -1592,7 +1912,7 @@ fn exec_engine_with(
         command.env("AGENT_BROWSER_COLOR_SCHEME", theme);
     }
 
-    run_engine_process(
+    run_engine_process_input(
         command,
         args,
         timeout_ms,
@@ -1600,18 +1920,42 @@ fn exec_engine_with(
             CdpBinding::Remote(remote) => Some(remote.endpoint.as_str()),
             CdpBinding::Project(_) => None,
         }),
+        input,
     )
 }
 
 fn run_engine_process(
-    mut command: Command,
+    command: Command,
     args: &[String],
     timeout_ms: u64,
     redacted_endpoint: Option<&str>,
 ) -> Result<String, String> {
+    run_engine_process_input(command, args, timeout_ms, redacted_endpoint, None)
+}
+
+fn run_engine_process_input(
+    mut command: Command,
+    args: &[String],
+    timeout_ms: u64,
+    redacted_endpoint: Option<&str>,
+    input: Option<Vec<u8>>,
+) -> Result<String, String> {
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("Failed to launch the browser engine: {e}"))?;
+    if let Some(bytes) = input {
+        if let Some(mut stdin) = child.stdin.take() {
+            // A writer thread: the engine may not drain stdin before it
+            // fills its own output pipes.
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin.write_all(&bytes);
+            });
+        }
+    }
 
     // Drain the pipes on threads so a chatty command can't deadlock against a
     // full pipe buffer while we poll for exit.
@@ -1692,7 +2036,7 @@ browser may still be starting; try again, or browser_close and retry.",
 /// `~/.unpeel/browser/state-key` (0600), same pattern as the MCP auth token.
 /// None only when the key can neither be read nor created — the engine then
 /// falls back to plaintext state, which still works, just unencrypted.
-fn ensure_state_encryption_key() -> Option<String> {
+pub(crate) fn ensure_state_encryption_key() -> Option<String> {
     let path = crate::app_paths::unpeel_home()
         .join("browser")
         .join("state-key");
@@ -1726,7 +2070,7 @@ fn truncate_output(text: &str) -> String {
     format!("{truncated}\n… output truncated")
 }
 
-fn compact_one_line(text: &str) -> String {
+pub(crate) fn compact_one_line(text: &str) -> String {
     let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() > 200 {
         line = line.chars().take(200).collect::<String>() + "…";
@@ -1994,6 +2338,83 @@ fn tool_console(args: &Value) -> Result<String, String> {
     exec_engine(&argv, ENGINE_TIMEOUT_MS)
 }
 
+const TAKEOVER_WAIT_DEFAULT_SECS: u64 = 300;
+const TAKEOVER_WAIT_MAX_SECS: u64 = 900;
+const TAKEOVER_REASON_MAX_CHARS: usize = 280;
+
+/// Ask a person to take over this Session's browser (a login, 2FA, CAPTCHA,
+/// payment, or anything the agent must not do itself), then wait until they
+/// take control and hand it back, or until `wait_seconds` pass. The request
+/// shows in every Controller's live view and raises a needs-input
+/// notification through the Host.
+fn tool_request_takeover(args: &Value) -> Result<String, String> {
+    let session_id = caller_session_id()?;
+    let reason: String = required_str(args, "reason")?
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(TAKEOVER_REASON_MAX_CHARS)
+        .collect();
+    if reason.is_empty() {
+        return Err("reason must say what the person should do.".into());
+    }
+    let wait_secs = args
+        .get("wait_seconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(TAKEOVER_WAIT_DEFAULT_SECS)
+        .clamp(10, TAKEOVER_WAIT_MAX_SECS);
+    if live_daemon_pid(&session_id).is_none() {
+        return Err("No browser is open for this session. Open the page that needs a person \
+first (browser_open), then request a takeover."
+            .into());
+    }
+    let request_id = crate::browser_live::write_takeover_request(&session_id, &reason)
+        .map_err(|error| format!("Could not record the takeover request: {error}"))?;
+    let notified = crate::mcp_host::app_request_with_timeout(
+        "/mcp/browser-takeover-request",
+        &json!({ "session_id": session_id, "reason": reason }),
+        Duration::from_secs(5),
+    )
+    .is_ok();
+    trace(&format!(
+        "request-takeover session={session_id} wait={wait_secs}s notified={notified}"
+    ));
+
+    let deadline = Instant::now() + Duration::from_secs(wait_secs);
+    let mut taken = false;
+    let outcome = loop {
+        let held = crate::browser_live::takeover_blocks_agent(&session_id);
+        if held {
+            taken = true;
+        } else if taken {
+            break "returned";
+        }
+        if Instant::now() >= deadline {
+            break if taken { "held" } else { "unanswered" };
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    crate::browser_live::clear_takeover_request(&session_id, &request_id);
+    Ok(match outcome {
+        "returned" => "A person took over and has returned control. The page may have changed \
+(they may have signed in or navigated): take a fresh snapshot before acting."
+            .to_string(),
+        "held" => format!(
+            "A person has taken over and still has control after {wait_secs}s. Your page \
+actions stay blocked until they return it; call request_takeover again to keep waiting."
+        ),
+        _ => format!(
+            "No one took over within {wait_secs}s.{} Try again later, or continue without it.",
+            if notified {
+                ""
+            } else {
+                " Unpeel could not send a notification (the Host was not reachable), so the \
+request only shows in an open live view."
+            }
+        ),
+    })
+}
+
 fn tool_close(_args: &Value) -> Result<String, String> {
     let session_id = caller_session_id()?;
     let binary = resolve_engine_binary()?;
@@ -2134,18 +2555,63 @@ profile and project isolation.",
             (Err(_), _) => lines.push(
                 "browsing data: unavailable until the remote CDP configuration is repaired.".into(),
             ),
+            (Ok(None), Some(scope))
+                if options
+                    .settings
+                    .profiles
+                    .iter()
+                    .any(|profile| profile.root == scope.root_id) =>
+            {
+                let name = options
+                    .settings
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.root == scope.root_id)
+                    .map(|profile| profile.name.clone())
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "browsing data: the user's named browser profile \"{name}\" at {}. Every \
+session using it gets its own pinned tab in one shared window; its cookies and logins are \
+shared with every project assigned to this profile, never with the user's personal browser.",
+                    scope.profile_dir.display()
+                ))
+            }
+            (Ok(None), Some(scope)) if scope.root_id == crate::state::WORKSPACE_BROWSER_ROOT => {
+                lines.push(format!(
+                    "browsing data: one Unpeel-managed window and profile for every project in \
+this workspace at {}. Every session gets its own pinned tab; cookies and logins are shared \
+across all projects here, never with the user's personal browser.",
+                    scope.profile_dir.display()
+                ))
+            }
             (Ok(None), Some(scope)) => lines.push(format!(
                 "browsing data: one Unpeel-managed window and profile per project tree at {}. \
 Every session gets its own pinned tab; cookies and logins are shared across the project, never \
 with the user's personal browser or another project.",
                 scope.profile_dir.display()
             )),
-            (Ok(None), None) if options.settings.profile_mode.trim() == "project" => lines.push(
-                "browsing data: configured as kept-per-project, but running fresh-per-session \
-right now because site access rules are set (current engine limitation — the two can't \
-combine)."
+            (Ok(None), None)
+                if caller_session_id()
+                    .ok()
+                    .and_then(|id| session_host::load_manifest(&id))
+                    .map(|manifest| {
+                        let root = crate::state::project_tree_root(
+                            &options.projects,
+                            &manifest.session.project_id,
+                        );
+                        options.settings.profile_choice(&root)
+                            != crate::state::BrowserProfileChoice::Private
+                    })
+                    .unwrap_or_else(|| keeps_browsing_data(&options.settings.profile_mode)) =>
+            {
+                lines.push(
+                "browsing data: kept per project as a cookie jar while site access rules are \
+set. Each session gets a fresh browser (the engine cannot combine site rules with a \
+persistent profile), but logins for allowed sites are saved after each action and restored \
+when the browser starts; cookies only, local storage is not kept."
                     .into(),
-            ),
+                )
+            }
             (Ok(None), None) => lines.push(
                 "browsing data: fresh per session — cookies and logins vanish when the \
 browser closes."
@@ -2316,6 +2782,31 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             },
         }),
         json!({
+            "name": "browser_request_takeover",
+            "description": "Ask the person to take over this session's browser when a step needs \
+a human: signing in, 2FA, a CAPTCHA, a payment, or anything you must not do yourself. Never ask \
+for passwords or codes in the conversation; request a takeover instead. The person is notified \
+and sees your reason in the live browser view on their phone or Mac. This call waits until they \
+take control and return it (or wait_seconds pass); your page actions are refused while they \
+have control. Afterwards, take a fresh snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "description": "What the person should do, e.g. \"Sign in to GitHub, then \
+return control\". Shown in their notification and live view.",
+                    },
+                    "wait_seconds": {
+                        "type": "integer",
+                        "description": "How long to wait for them, 10-900 seconds (default 300).",
+                    },
+                },
+                "required": ["reason"],
+                "additionalProperties": false,
+            },
+        }),
+        json!({
             "name": "browser_close",
             "description": "Close this session's browser tab and its control daemon. Other \
         sessions' tabs in a shared project browser stay open; the project window closes after its \
@@ -2340,7 +2831,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
     ]
 }
 
-fn trace(message: &str) {
+pub(crate) fn trace(message: &str) {
     let path = crate::app_paths::unpeel_home()
         .join("hooks")
         .join("trace.log");
@@ -2475,7 +2966,7 @@ mod tests {
     #[test]
     fn tool_definitions_have_valid_schemas() {
         let tools = tool_definitions();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 14);
         for tool in &tools {
             assert!(tool.get("name").and_then(Value::as_str).is_some());
             assert!(tool.get("description").and_then(Value::as_str).is_some());

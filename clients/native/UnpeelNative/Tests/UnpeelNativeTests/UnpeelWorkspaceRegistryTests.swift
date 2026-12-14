@@ -104,10 +104,12 @@ final class UnpeelWorkspaceRegistryTests: XCTestCase {
         XCTAssertEqual(SettingsTab.compatibleRawValue("plugins"), .agents)
         XCTAssertEqual(SettingsTab.compatibleRawValue("agents"), .agents)
         XCTAssertEqual(SettingsTab.compatibleRawValue("sessions"), .agentAccess)
-        XCTAssertEqual(SettingsTab.compatibleRawValue("browser"), .agentAccess)
+        // Browser use left Agent access for its own Browser tab.
+        XCTAssertEqual(SettingsTab.compatibleRawValue("browser"), .browser)
+        XCTAssertEqual(SettingsTab.browser.title, "Browser")
         XCTAssertEqual(SettingsTab.agents.title, "Commands")
         XCTAssertEqual(SettingsTab.agentAccess.title, "Agent access")
-        for tab in [SettingsTab.agents, .agentAccess] {
+        for tab in [SettingsTab.agents, .agentAccess, .browser] {
             XCTAssertTrue(SettingsTab.hostScopedCases.contains(tab), "\(tab) follows the scope picker")
         }
         XCTAssertFalse(SettingsTab.visibleCases.contains(.presets))

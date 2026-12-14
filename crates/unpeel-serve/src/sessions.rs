@@ -1858,6 +1858,16 @@ pub fn mobile_snapshot(
                     obj.insert("phoneFitRows".into(), fit.rows.into());
                     obj.insert("phoneFitSinceUnixMs".into(), fit.since_unix_ms.into());
                 }
+                // The agent browser is running (Browser Live, minor 28).
+                // Same field shape as the native Host's summary.
+                if unpeel_core::browser_live::browser_open(&row.id) {
+                    obj.insert("browserOpen".into(), true.into());
+                    if let Some(reason) =
+                        unpeel_core::browser_live::takeover_request_reason(&row.id)
+                    {
+                        obj.insert("browserTakeoverReason".into(), reason.into());
+                    }
+                }
             }
             // Launch working directory, so a Controller can seed its pane's
             // cwd for cmd-clicked relative paths without a project lookup.

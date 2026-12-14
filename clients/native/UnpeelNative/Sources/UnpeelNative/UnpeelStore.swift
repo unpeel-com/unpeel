@@ -4911,13 +4911,7 @@ final class UnpeelStore: ObservableObject {
         mutate(&updated)
         guard updated != browserSettings else { return }
         browserSettings = updated
-        let snapshot: [String: Any] = [
-            "headed": updated.headed,
-            "allowed_domains": updated.allowedDomains,
-            "profile_mode": updated.profileMode,
-            "executable_path": updated.executablePath,
-            "show_cursor": updated.showCursor,
-        ]
+        let snapshot = updated.jsonObject
         mutateAppStateJSON { root in
             root["browser_settings"] = snapshot
         }
@@ -4954,6 +4948,17 @@ final class UnpeelStore: ObservableObject {
     func clearBrowserProfiles() {
         let dir = LaunchConfig.unpeelDir.appendingPathComponent("browser/profiles")
         try? FileManager.default.removeItem(at: dir)
+        // Logins kept under site rules: the Host's per-project cookie jars.
+        let projects = LaunchConfig.unpeelDir.appendingPathComponent("browser/projects")
+        if let scopes = try? FileManager.default.contentsOfDirectory(
+            at: projects, includingPropertiesForKeys: nil
+        ) {
+            for scope in scopes {
+                try? FileManager.default.removeItem(
+                    at: scope.appendingPathComponent("site-logins.bin")
+                )
+            }
+        }
         // Login *state* (cookies) lives in the engine's own store, not the
         // profile dir — the host saves it per project as
         // ~/.agent-browser/sessions/unpeel-proj-*.json[.enc]. Clearing must
@@ -9210,6 +9215,103 @@ final class UnpeelStore: ObservableObject {
         }
     }
 
+    // MARK: Browser profiles (Settings ▸ Browser ▸ Profiles)
+
+    /// Top-level projects, which is what a project browser override keys on
+    /// (the Host resolves a Session's project to its tree root).
+    var browserProfileProjects: [Project] {
+        projectsByID.values
+            .filter { $0.parentProjectID == nil && $0.isFolder != true }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    func createBrowserProfile(named name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let id = UUID().uuidString.lowercased()
+        updateBrowserSettings {
+            $0.profiles.append(BrowserProfile(id: id, name: trimmed, root: "profile-\(id)"))
+        }
+    }
+
+    func renameBrowserProfile(_ id: String, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateBrowserSettings { settings in
+            if let index = settings.profiles.firstIndex(where: { $0.id == id }) {
+                settings.profiles[index].name = trimmed
+            }
+        }
+    }
+
+    /// Delete a profile's folder and login jar on the Host, then forget it;
+    /// projects that used it fall back to the workspace default.
+    func deleteBrowserProfile(_ profile: BrowserProfile) async -> String? {
+        let result = await Self.runBrowserProfilesHelper(["delete", profile.root])
+        if let error = result.error { return error }
+        updateBrowserSettings { settings in
+            settings.profiles.removeAll { $0.id == profile.id }
+            if settings.defaultProfile == profile.id { settings.defaultProfile = "" }
+            settings.projectProfiles = settings.projectProfiles.filter { $0.value != profile.id }
+        }
+        return nil
+    }
+
+    func setProjectBrowserProfile(_ projectID: String, choice: String) {
+        updateBrowserSettings { settings in
+            if choice.isEmpty {
+                settings.projectProfiles.removeValue(forKey: projectID)
+            } else {
+                settings.projectProfiles[projectID] = choice
+            }
+        }
+    }
+
+    /// Show a profile's browser window with a new tab so a person can sign in.
+    func openBrowserProfileForSignIn(_ root: String) async -> String? {
+        await Self.runBrowserProfilesHelper(["open", root]).error
+    }
+
+    func browserProfileInfo(roots: [String]) async -> [String: BrowserProfileInfo] {
+        guard !roots.isEmpty else { return [:] }
+        let result = await Self.runBrowserProfilesHelper(["info"] + roots)
+        guard result.error == nil,
+              let items = try? JSONDecoder().decode([BrowserProfileInfo].self, from: result.output)
+        else { return [:] }
+        return Dictionary(items.map { ($0.root, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// `unpeel-host __browser_profiles__ …` off the main actor.
+    nonisolated static func runBrowserProfilesHelper(
+        _ arguments: [String]
+    ) async -> (output: Data, error: String?) {
+        await Task.detached(priority: .userInitiated) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: LaunchConfig.hostBinary)
+            process.arguments = ["__browser_profiles__"] + arguments
+            process.standardInput = FileHandle.nullDevice
+            let stdout = Pipe()
+            let stderr = Pipe()
+            process.standardOutput = stdout
+            process.standardError = stderr
+            do {
+                try process.run()
+            } catch {
+                return (Data(), "Could not run unpeel-host: \(error.localizedDescription)")
+            }
+            let outData = stdout.fileHandleForReading.readDataToEndOfFile()
+            let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                let message = String(data: errData, encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return (Data(), message.isEmpty
+                    ? "unpeel-host exited with code \(process.terminationStatus)." : message)
+            }
+            return (outData, nil)
+        }.value
+    }
+
     /// Runs the Host CLI off the main actor.
     /// `entries` maps to the CLI's `--entries` override (0 = whole
     /// conversation, matching TranscriptSettings.maxEntries semantics).
@@ -9861,6 +9963,79 @@ final class UnpeelStore: ObservableObject {
     /// "Notify when done" needs a reliable hook Stop signal; recognized
     /// hookless agents such as Pi don't get the toggle. Neither do ordinary
     /// terminals, which have no agent-activity lifecycle at all.
+    /// The Browser Live sheet's Session (nil = closed).
+    @Published var browserLiveTarget: BrowserLiveTarget?
+    /// The Session whose browser card is showing in its pane's top-right
+    /// corner (the pane-header browser button toggles it). Kept here, not in
+    /// view state, so pane re-renders never close it.
+    @Published var browserPeekSessionID: String?
+
+    /// The takeover ask each Session's card was last opened for, so a card
+    /// you closed stays closed until the agent asks again.
+    private var browserPeekShownAsks: [String: String] = [:]
+
+    /// Open a Session's browser card when its agent asks a person to take
+    /// over. The card never takes focus, so this cannot interrupt typing.
+    private func openBrowserPeekForNewTakeoverAsks(_ summaries: [String: RemoteSessionSummary]) {
+        for (id, summary) in summaries {
+            guard summary.browserOpen, let reason = summary.browserTakeoverReason else {
+                browserPeekShownAsks[id] = nil
+                continue
+            }
+            guard browserPeekShownAsks[id] != reason else { continue }
+            browserPeekShownAsks[id] = reason
+            if browserPeekSessionID == nil || browserPeekSessionID == id {
+                withAnimation(.easeOut(duration: 0.15)) { browserPeekSessionID = id }
+            }
+        }
+        browserPeekShownAsks = browserPeekShownAsks.filter { summaries[$0.key] != nil }
+    }
+
+    func toggleBrowserPeek(_ sessionID: String) {
+        browserPeekSessionID = browserPeekSessionID == sessionID ? nil : sessionID
+    }
+
+    /// "Watch browser" is offered for a live agent Session whose Host
+    /// advertises `browser.live.read` — every scope reaches it through the
+    /// same Host connection, so Local and remote look identical.
+    func sessionCanWatchBrowser(_ sessionID: String) -> Bool {
+        guard routesSessionVerbThroughHost(sessionID),
+              remoteHostRuntime.supportsHostOperation(
+                RemoteControlProtocol.browserLiveReadCapability
+              ),
+              let session = sessionsByID[sessionID]
+        else { return false }
+        return session.isLive && session.isAgentSession
+    }
+
+    /// The pane-header globe: shown only while the Session's agent browser
+    /// is actually running (Host-published `browserOpen`).
+    func sessionHasOpenBrowser(_ sessionID: String) -> Bool {
+        sessionCanWatchBrowser(sessionID)
+            && remoteSummary(for: sessionID)?.browserOpen == true
+    }
+
+    /// The agent's pending "please take over" reason, for the pane badge.
+    func sessionBrowserTakeoverReason(_ sessionID: String) -> String? {
+        guard sessionHasOpenBrowser(sessionID) else { return nil }
+        return remoteSummary(for: sessionID)?.browserTakeoverReason
+    }
+
+    var canTakeOverBrowsers: Bool {
+        remoteHostRuntime.supportsHostOperation(RemoteControlProtocol.browserTakeoverCapability)
+    }
+
+    func openBrowserLive(_ sessionID: String, takeOver: Bool = false) {
+        guard sessionCanWatchBrowser(sessionID) else { return }
+        let title = sessionsByID[sessionID]?.label ?? "Session"
+        browserLiveTarget = BrowserLiveTarget(
+            sessionID: sessionID,
+            title: title,
+            canTakeOver: canTakeOverBrowsers,
+            startInControl: takeOver && canTakeOverBrowsers
+        )
+    }
+
     func sessionCanNotifyWhenDone(_ sessionID: String) -> Bool {
         if routesSessionVerbThroughHost(sessionID) {
             guard remoteHostRuntime.supportsHostOperation(
@@ -15447,6 +15622,7 @@ extension UnpeelStore {
 
         remoteProjectSummariesByID = projectSummaries
         remoteSummariesByID = summaries
+        openBrowserPeekForNewTakeoverAsks(summaries)
         remoteSessionOrderByProject = orderByProject
         remotePresetSummaries = snapshot.presets.filter { $0.projectID == nil }
 

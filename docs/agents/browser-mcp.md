@@ -127,13 +127,31 @@ own** — Unpeel authors the server and owns the tool schema).
   A one-hour owner idle timeout is the crash fallback. Browser access is
   app-wide, so a restart relaunches under the same global default — no
   per-session grant to carry.
+- **Logins under site rules (`browser_logins.rs`).** The pinned engine
+  refuses `--allowed-domains` with a profile, a CDP-attached browser, or
+  `--restore` (any of them can replay a non-allowlisted origin before
+  containment). So with site rules set and browsing data kept per project,
+  each Session's browser is fresh, and Unpeel keeps a per-project-tree cookie
+  jar instead (`~/.unpeel/browser/projects/<key>/site-logins.bin`, AES-256-GCM
+  with `browser/state-key`, flocked). After each page action (and before
+  close) `state save` dumps cookies into a private `tmp/` dir (the engine
+  writes it 0644; read and deleted at once); only cookies for allowlisted
+  hosts are kept (`.d` domain cookies need `d` or `*.d`). When a Session's
+  daemon is not running, the jar is replayed with `cookies set` commands fed
+  to `batch` on stdin (values never in argv), retried while a just-closed
+  daemon releases its socket. Cookies only; local storage is not kept.
+  `cookies set --curl <file>` is unusable here (it forces the current page's
+  host) and `cookies get` only lists the current page.
 - Engine options (`AppState.browser_settings`, `BrowserSettings` in
   `state.rs`): `headed` (default true — visible window; false = headless,
   screenshots still work), `allowed_domains` (engine-enforced allowlist with
   wildcards; blocks navigation, sub-resources, and WebSockets), `profile_mode`
   (`"project"`, the default, = one persistent Unpeel-managed browser
   window/profile per project tree under `~/.unpeel/browser/profiles/`, with a
-  pinned tab per Session and shared cookies/logins; `"session"` = a separate
+  pinned tab per Session and shared cookies/logins; `"workspace"` = the same
+  but one window/profile for every project in the workspace home, scope root
+  `unpeel-workspace`, so an account signed in once serves every project;
+  `"session"` = a separate
   ephemeral browser per Session — neither ever uses the user's own Chrome
   profile), `executable_path` (custom Chromium-based browser; empty =
   auto-detect Chrome), `show_cursor` (default true — before each
@@ -154,10 +172,11 @@ own** — Unpeel authors the server and owns the tool schema).
   Unpeel stays a lightweight Swift app and will never ship or require a Node
   runtime. Everything that lives only in the engine's Node/Playwright daemon
   — video recording (native `record` silently writes no file), traces,
-  viewport WebSocket streaming (`AGENT_BROWSER_STREAM_PORT` is a no-op in
-  native mode), and the iOS Simulator path — is therefore "needs an upstream
+  and the iOS Simulator path — is therefore "needs an upstream
   native-daemon contribution" (CDP `Page.startScreencast` is the natural PR),
-  never "detect/enable Node". Deferred by choice, not blocked: action
+  never "detect/enable Node". (Viewport streaming is no longer on this list:
+  the pinned 0.34.0 native daemon streams frames and accepts input — see
+  Browser Live below.) Deferred by choice, not blocked: action
   policies/confirmations, the engine auth vault, per-origin header injection,
   extensions.
 - Debugging: `browser-mcp` lines in `~/.unpeel/hooks/trace.log`. Test with
@@ -240,3 +259,54 @@ own** — Unpeel authors the server and owns the tool schema).
   tree scoping. Site allowlists currently cannot be combined with an attached
   CDP browser, so setting site rules deliberately falls back to the separate
   per-Session browser mode and reports that limitation in `browser_context`.
+
+## Browser Live (watch and take over)
+
+Controllers can watch a Session's agent browser live and take control of it
+(protocol minor 26, capabilities `browser.live.read` and `browser.takeover`;
+`crates/unpeel-core/src/browser_live.rs`, routed by `controller_api` so both
+Host kinds and every transport carry it).
+
+- The pinned engine's native daemon streams its pinned tab over a loopback
+  WebSocket whose port is in the `<socket-dir>/unpeel-<session>.stream`
+  sidecar, and accepts pointer/keyboard input on the same socket. The Host
+  reads the sidecar (and checks the `.pid` is alive) — it never runs
+  `agent-browser stream status`, which spawns a daemon for an unknown
+  session. One engine connection per Session lives in the worker, shared by
+  all viewers, and closes after 30 s without a poll unless a lease is live.
+- `GET /mobile/browser-live/frame` long-polls the newest JPEG frame after
+  `after_seq` (latest-frame semantics are the backpressure). `GET
+  /mobile/browser-live/state` reports availability and any lease.
+- `POST /mobile/browser-takeover` / `browser-takeover-end` take and return
+  the Session's single control lease (default 10 min, max 30, holder re-take
+  renews). `POST /mobile/browser-live/input` accepts typed pointer/key/text
+  events only from the lease holder; the Host validates and translates them.
+- While a lease is live (`<session-dir>/browser-takeover.json`), Browser MCP
+  page-acting tools (`browser_open/click/fill/type/press/scroll/close`)
+  refuse with `blocked: human_takeover`; reads still answer.
+- **Streaming is off unless someone watches.** Browser MCP runs `stream
+  disable` right after it starts a daemon (and on the project owner daemon,
+  whose page nobody views), unless a Controller polled the live view in the
+  last 45 s (`<session-dir>/browser-live-viewing`). The first frame poll runs
+  `stream enable` (only when the daemon's pid is alive, so it never spawns
+  one) and the Host switches it off again when the viewer idles out.
+- **Agent asks for a person:** `browser_request_takeover {reason,
+  wait_seconds≤900}` records `<session-dir>/browser-takeover-request.json`,
+  POSTs `/mcp/browser-takeover-request` to the worker (one Activity entry and
+  a needs-input notification with the reason, through the ordinary
+  notification path), and waits until a person takes the lease and returns
+  it. The live views show the reason with a Take over button
+  (`takeoverRequest` in the frame/state replies). The agent is told to
+  re-snapshot afterwards; it never asks for passwords in chat.
+- Frames are never written anywhere: not artifacts, gallery, logs, or the
+  state bus. The engine socket itself is unauthenticated loopback, so this is
+  the same cooperative boundary as the rest of Browser MCP; the lease is a
+  single-driver product rule, not a sandbox.
+- Real-engine proof: `cargo test -p unpeel-core
+  browser_live::tests::real_engine -- --ignored` (needs Chrome and an
+  installed engine).
+- iPhone: the globe button in an agent Session's top bar opens the live view
+  (tap = click, drag = scroll, a text field types into the page, Take over /
+  Return control). Mac: right-click an agent Session (or a pane's More menu)
+  ▸ **Watch browser**; mouse, scroll, drag-select, and keyboard go to the page
+  while in control.

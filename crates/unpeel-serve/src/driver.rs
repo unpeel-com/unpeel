@@ -848,6 +848,14 @@ impl HostRuntime {
                 dirty = true;
                 continue;
             }
+            if message.is_browser_takeover_request() {
+                self.announce_browser_takeover_request(
+                    &message.session_id,
+                    message.tool_name.as_deref().unwrap_or_default(),
+                );
+                dirty = true;
+                continue;
+            }
             let canonical = crate::activity::normalize_event_name(&message.event_name);
             let runtime = runtime_launch_metadata(&message.session_id);
             let accepted = if let Some(generation) = runtime.0 {
@@ -1828,6 +1836,33 @@ impl HostRuntime {
             },
         );
         any_controller || outcome.mac_observed
+    }
+
+    /// Needs-input edge for an agent asking the person to take over its
+    /// browser: one Activity entry plus the ordinary needs-input
+    /// notification (suppressed for devices already viewing the Session).
+    fn announce_browser_takeover_request(&mut self, session_id: &str, reason: &str) {
+        let Some(row) = self.model.rows.iter().find(|row| row.id == session_id).cloned() else {
+            return;
+        };
+        let now = now_ms();
+        let body = format!("Take over the browser: {reason}");
+        self.append_activity(
+            &row,
+            unpeel_core::activity_log::ActivityLogKind::NeedsInput,
+            now,
+            Some(body.clone()),
+        );
+        let observed = self.deliver_notification(
+            &row,
+            crate::notifications::NotificationKind::NeedsInput,
+            Some(&body),
+            false,
+            now,
+        );
+        if !observed {
+            self.unread_ids.insert(row.id.clone());
+        }
     }
 
     fn append_activity(

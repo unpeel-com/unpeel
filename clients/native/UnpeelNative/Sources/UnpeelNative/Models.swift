@@ -638,6 +638,13 @@ struct BrowserSettings: Equatable, Codable {
     /// Animate a visible pointer to each element the agent clicks/fills.
     /// Only applies while the window is shown (headed).
     var showCursor = true
+    /// Named browser profiles (state.rs `BrowserProfile`).
+    var profiles: [BrowserProfile] = []
+    /// The workspace default: a profile id, or empty to follow `profileMode`.
+    var defaultProfile = ""
+    /// Per-project overrides keyed by top-level project id: a profile id,
+    /// `private`, `project`, or `workspace` (state.rs `profile_choice`).
+    var projectProfiles: [String: String] = [:]
 
     enum CodingKeys: String, CodingKey {
         case headed
@@ -645,6 +652,9 @@ struct BrowserSettings: Equatable, Codable {
         case profileMode = "profile_mode"
         case executablePath = "executable_path"
         case showCursor = "show_cursor"
+        case profiles
+        case defaultProfile = "default_profile"
+        case projectProfiles = "project_profiles"
     }
 
     init() {}
@@ -664,9 +674,76 @@ struct BrowserSettings: Equatable, Codable {
         showCursor = ((try? container.decodeIfPresent(
             Bool.self, forKey: .showCursor
         )) ?? nil) ?? true
+        profiles = ((try? container.decodeIfPresent(
+            [BrowserProfile].self, forKey: .profiles
+        )) ?? nil) ?? []
+        defaultProfile = ((try? container.decodeIfPresent(
+            String.self, forKey: .defaultProfile
+        )) ?? nil) ?? ""
+        projectProfiles = ((try? container.decodeIfPresent(
+            [String: String].self, forKey: .projectProfiles
+        )) ?? nil) ?? [:]
     }
 
-    var keepsProjectProfile: Bool { profileMode == "project" }
+    /// The Default profile picker's value: a named profile's id, else
+    /// `project` / `workspace` / `session` from the legacy mode.
+    var defaultProfileChoice: String {
+        profiles.contains(where: { $0.id == defaultProfile }) ? defaultProfile : profileModeChoice
+    }
+
+    /// Persist a Default profile choice. Legacy values keep `profile_mode`
+    /// meaningful for older Hosts; a named profile leaves the mode alone.
+    mutating func setDefaultProfileChoice(_ choice: String) {
+        if ["project", "workspace", "session"].contains(choice) {
+            profileMode = choice
+            defaultProfile = ""
+        } else {
+            defaultProfile = choice
+        }
+    }
+
+    /// The JSON written to app-state.json `browser_settings`.
+    var jsonObject: [String: Any] {
+        [
+            "headed": headed,
+            "allowed_domains": allowedDomains,
+            "profile_mode": profileMode,
+            "executable_path": executablePath,
+            "show_cursor": showCursor,
+            "profiles": profiles.map { ["id": $0.id, "name": $0.name, "root": $0.root] },
+            "default_profile": defaultProfile,
+            "project_profiles": projectProfiles,
+        ]
+    }
+
+    /// "project" and "workspace" keep a persistent window/profile; so do
+    /// named profiles.
+    var keepsProjectProfile: Bool {
+        profileMode == "project" || profileMode == "workspace" || !profiles.isEmpty
+    }
+
+    /// The picker's value; an unknown stored mode shows as per-session,
+    /// which is how the Host treats it.
+    var profileModeChoice: String {
+        ["project", "workspace"].contains(profileMode) ? profileMode : "session"
+    }
+}
+
+/// One named browser profile (state.rs `BrowserProfile`): `root` names its
+/// folder and login jar on the Host.
+struct BrowserProfile: Equatable, Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var root: String
+}
+
+/// What `unpeel-host __browser_profiles__ info` reports for one profile.
+struct BrowserProfileInfo: Equatable, Decodable {
+    var root: String
+    var exists: Bool
+    var running: Bool
+    var lastUsed: TimeInterval?
+    var sites: [String]
 }
 
 /// Browser MCP access for one session (state.rs `BrowserAccess`): a single

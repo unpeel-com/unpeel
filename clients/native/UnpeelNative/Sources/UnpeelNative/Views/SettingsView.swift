@@ -55,6 +55,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     /// What agents may do through Unpeel's tools (the Sessions and Browser
     /// domain policies on one page).
     case agentAccess
+    /// The agent browser: access, scope and profiles, site rules, logins.
+    case browser
     case presets
     case appearance
     case mobile
@@ -85,7 +87,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         // were removed and Agents became Commands: every old spelling lands
         // on Commands.
         case "presets", "agentsApps", "mcp", "plugins": return .agents
-        case "sessions", "browser": return .agentAccess
+        // Browser use moved from Agent access to its own Browser tab.
+        case "sessions": return .agentAccess
         case "profiles": return .workspaces
         case "features": return .features
         default: return SettingsTab(rawValue: rawValue)
@@ -104,7 +107,9 @@ enum SettingsTab: String, CaseIterable, Identifiable {
             // Sessions use and Browser use are Settings ▸ Features toggles;
             // the access page exists while either is on.
             case .agentAccess:
-                return UnpeelFeatureFlags.isEnabled(.sessionsMcp) || UnpeelFeatureFlags.isEnabled(.browserMcp)
+                return UnpeelFeatureFlags.isEnabled(.sessionsMcp)
+            case .browser:
+                return UnpeelFeatureFlags.isEnabled(.browserMcp)
             // Keep the saved enum case readable, but never show its old panel.
             case .computer, .presets:
                 return false
@@ -123,7 +128,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     /// `settings.presets.set` is the first.
     static var hostScopedCases: [SettingsTab] {
         [
-            .agents, .git, .agentAccess, .presets, .appearance, .transcripts,
+            .agents, .git, .agentAccess, .browser, .presets, .appearance, .transcripts,
             .notifications, .computer, .features, .advanced,
         ]
     }
@@ -134,6 +139,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .agents: return "Commands"
         case .git: return "Git"
         case .agentAccess: return "Agent access"
+        case .browser: return "Browser"
         case .presets: return "Commands"
         case .mobile: return "Remote Control"
         case .workspaces: return "Workspaces"
@@ -154,6 +160,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .agents: return .settingsAgents
         case .git: return .settingsGit
         case .agentAccess: return .settingsAgentAccess
+        case .browser: return .settingsBrowser
         case .presets: return .settingsPresets
         case .mobile: return .settingsRemote
         case .workspaces: return .settingsWorkspaces
@@ -2171,6 +2178,8 @@ struct SettingsContentHost: View {
             NotificationsSettingsPanel(store: store)
         case .agentAccess:
             AgentAccessSettingsPanel(store: store)
+        case .browser:
+            BrowserSettingsPanel(store: store)
         case .computer:
             EmptyView() // Old saved selection falls back through visibleCases.
         case .features:

@@ -1135,6 +1135,111 @@
         "native": 404,
         "tui": 404
       }
+    },
+    {
+      "id": "browser-live.state.missing-session",
+      "method": "GET",
+      "path": "/mobile/browser-live/state",
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "browser-live.state.unknown-session",
+      "method": "GET",
+      "path": "/mobile/browser-live/state",
+      "query": {
+        "session_id": "no-such-session"
+      },
+      "expected": {
+        "native": 404,
+        "tui": 404
+      }
+    },
+    {
+      "id": "browser-live.frame.unknown-session",
+      "method": "GET",
+      "path": "/mobile/browser-live/frame",
+      "query": {
+        "session_id": "no-such-session"
+      },
+      "expected": {
+        "native": 404,
+        "tui": 404
+      }
+    },
+    {
+      "id": "browser-live.frame.invalid-after-seq",
+      "method": "GET",
+      "path": "/mobile/browser-live/frame",
+      "query": {
+        "session_id": "no-such-session",
+        "after_seq": "x"
+      },
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "browser-takeover.missing-session",
+      "method": "POST",
+      "path": "/mobile/browser-takeover",
+      "body": {},
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "browser-takeover.unknown-session",
+      "method": "POST",
+      "path": "/mobile/browser-takeover",
+      "body": {
+        "sessionID": "no-such-session"
+      },
+      "expected": {
+        "native": 404,
+        "tui": 404
+      }
+    },
+    {
+      "id": "browser-takeover-end.missing-session",
+      "method": "POST",
+      "path": "/mobile/browser-takeover-end",
+      "body": {},
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "browser-live.input.missing-lease",
+      "method": "POST",
+      "path": "/mobile/browser-live/input",
+      "body": {
+        "sessionID": "no-such-session",
+        "events": []
+      },
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "browser-live.input.unknown-session",
+      "method": "POST",
+      "path": "/mobile/browser-live/input",
+      "body": {
+        "sessionID": "no-such-session",
+        "leaseID": "none",
+        "events": []
+      },
+      "expected": {
+        "native": 404,
+        "tui": 404
+      }
     }
   ],
   "additiveBootstrapFields": [

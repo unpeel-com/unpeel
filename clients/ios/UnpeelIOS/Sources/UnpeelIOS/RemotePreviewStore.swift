@@ -5,7 +5,35 @@ import UnpeelShared
 @MainActor
 @Observable
 public final class RemotePreviewStore {
-    public private(set) var snapshot: RemoteBootstrapSnapshot
+    public private(set) var snapshot: RemoteBootstrapSnapshot {
+        didSet { presentBrowserForNewTakeoverAsk() }
+    }
+    /// The takeover ask the browser sheet was last opened for, per Session,
+    /// so a sheet you closed stays closed until the agent asks again.
+    @ObservationIgnored private var browserShownAsks: [String: String] = [:]
+
+    /// The open Session's agent is asking a person to take over its browser.
+    public var selectedBrowserTakeoverReason: String? {
+        guard supportsBrowserLive, let session = selectedSession, session.browserOpen else {
+            return nil
+        }
+        return session.browserTakeoverReason
+    }
+
+    /// Pop the live browser sheet when the open Session's agent asks for a
+    /// person (`browser_request_takeover`). Never over another sheet.
+    private func presentBrowserForNewTakeoverAsk() {
+        for session in snapshot.sessions where session.browserTakeoverReason == nil {
+            browserShownAsks[session.id] = nil
+        }
+        guard let session = selectedSession,
+              let reason = selectedBrowserTakeoverReason,
+              browserShownAsks[session.id] != reason
+        else { return }
+        guard topBarSheet == nil || topBarSheet == .browserLive else { return }
+        browserShownAsks[session.id] = reason
+        topBarSheet = .browserLive
+    }
 
     /// Whether the connected Mac has the **Git worktrees** feature enabled
     /// (Settings ▸ Features). A missing value (older Mac) is treated
@@ -86,6 +114,20 @@ public final class RemotePreviewStore {
         guard let hostProtocol = snapshot.hostProtocol else { return false }
         return hostProtocol.isCompatible()
             && hostProtocol.supports(RemoteControlProtocol.resumableArtifactUploadCapability)
+    }
+
+    /// Browser Live: the Host can stream a Session's agent browser.
+    public var supportsBrowserLive: Bool {
+        guard let hostProtocol = snapshot.hostProtocol else { return false }
+        return hostProtocol.isCompatible()
+            && hostProtocol.supports(RemoteControlProtocol.browserLiveReadCapability)
+    }
+
+    /// Browser Live: the Host accepts take-over input.
+    public var supportsBrowserTakeover: Bool {
+        guard let hostProtocol = snapshot.hostProtocol else { return false }
+        return hostProtocol.isCompatible()
+            && hostProtocol.supports(RemoteControlProtocol.browserTakeoverCapability)
     }
 
     /// Whether this Host can launch sessions through the shared Controller

@@ -438,6 +438,79 @@ pub struct BrowserSettings {
     /// applies when `headed` is on (invisible + pure latency otherwise).
     #[serde(default = "default_browser_show_cursor")]
     pub show_cursor: bool,
+    /// Named browser profiles (Settings ▸ Browser ▸ Profiles). Each is one
+    /// persistent profile folder + login jar, shared by every Session that
+    /// uses it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<BrowserProfile>,
+    /// The workspace's default profile choice: a profile id, or empty to
+    /// follow `profile_mode`. See [`BrowserSettings::profile_choice`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_profile: String,
+    /// Per-project overrides keyed by project tree root id. Values are a
+    /// profile id, `private` (fresh per Session), `project` (the project's
+    /// own profile), or `workspace` (the shared workspace profile).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub project_profiles: std::collections::BTreeMap<String, String>,
+}
+
+/// One named browser profile. `root` names its folder under
+/// `browser/profiles/` and its login jar; never reused across profiles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserProfile {
+    pub id: String,
+    pub name: String,
+    pub root: String,
+}
+
+/// Where a Session's browser data lives, after project overrides and the
+/// workspace default are applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserProfileChoice {
+    /// A fresh browser per Session that keeps nothing.
+    Private,
+    /// A persistent profile identified by its scope root.
+    Root(String),
+}
+
+/// Scope root of the shared workspace profile (`profile_mode = "workspace"`).
+pub const WORKSPACE_BROWSER_ROOT: &str = "unpeel-workspace";
+
+impl BrowserSettings {
+    /// Resolve the profile for a Session in `project_root` (its project tree
+    /// root id): the project's override, then the workspace default profile,
+    /// then the legacy `profile_mode`. An unknown profile id falls through to
+    /// the next level rather than inventing a folder.
+    pub fn profile_choice(&self, project_root: &str) -> BrowserProfileChoice {
+        let resolve = |value: &str| -> Option<BrowserProfileChoice> {
+            match value.trim() {
+                "" => None,
+                "private" | "session" => Some(BrowserProfileChoice::Private),
+                "project" => Some(BrowserProfileChoice::Root(project_root.to_string())),
+                "workspace" => Some(BrowserProfileChoice::Root(WORKSPACE_BROWSER_ROOT.to_string())),
+                id => self
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == id && !profile.root.trim().is_empty())
+                    .map(|profile| BrowserProfileChoice::Root(profile.root.clone())),
+            }
+        };
+        if let Some(choice) = self
+            .project_profiles
+            .get(project_root)
+            .and_then(|value| resolve(value))
+        {
+            return choice;
+        }
+        if let Some(choice) = resolve(&self.default_profile) {
+            return choice;
+        }
+        match self.profile_mode.trim() {
+            "project" => BrowserProfileChoice::Root(project_root.to_string()),
+            "workspace" => BrowserProfileChoice::Root(WORKSPACE_BROWSER_ROOT.to_string()),
+            _ => BrowserProfileChoice::Private,
+        }
+    }
 }
 
 fn default_browser_show_cursor() -> bool {
@@ -460,6 +533,9 @@ impl Default for BrowserSettings {
             profile_mode: default_browser_profile_mode(),
             executable_path: String::new(),
             show_cursor: default_browser_show_cursor(),
+            profiles: Vec::new(),
+            default_profile: String::new(),
+            project_profiles: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1641,5 +1717,64 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, 1, 2]
         );
+    }
+}
+
+#[cfg(test)]
+mod browser_profile_tests {
+    use super::{BrowserProfile, BrowserProfileChoice, BrowserSettings, WORKSPACE_BROWSER_ROOT};
+
+    fn settings() -> BrowserSettings {
+        BrowserSettings {
+            profiles: vec![BrowserProfile {
+                id: "work".into(),
+                name: "Work".into(),
+                root: "profile-work".into(),
+            }],
+            ..BrowserSettings::default()
+        }
+    }
+
+    #[test]
+    fn legacy_modes_still_choose_the_same_folder() {
+        let mut settings = BrowserSettings::default();
+        assert_eq!(settings.profile_choice("p1"), BrowserProfileChoice::Root("p1".into()));
+        settings.profile_mode = "workspace".into();
+        assert_eq!(
+            settings.profile_choice("p1"),
+            BrowserProfileChoice::Root(WORKSPACE_BROWSER_ROOT.into())
+        );
+        settings.profile_mode = "session".into();
+        assert_eq!(settings.profile_choice("p1"), BrowserProfileChoice::Private);
+    }
+
+    #[test]
+    fn project_override_beats_workspace_default_beats_mode() {
+        let mut settings = settings();
+        settings.profile_mode = "session".into();
+        settings.default_profile = "work".into();
+        assert_eq!(settings.profile_choice("p1"), BrowserProfileChoice::Root("profile-work".into()));
+        settings.project_profiles.insert("p1".into(), "private".into());
+        settings.project_profiles.insert("p2".into(), "project".into());
+        assert_eq!(settings.profile_choice("p1"), BrowserProfileChoice::Private);
+        assert_eq!(settings.profile_choice("p2"), BrowserProfileChoice::Root("p2".into()));
+        assert_eq!(settings.profile_choice("p3"), BrowserProfileChoice::Root("profile-work".into()));
+    }
+
+    #[test]
+    fn a_deleted_profile_falls_through_instead_of_inventing_a_folder() {
+        let mut settings = settings();
+        settings.project_profiles.insert("p1".into(), "gone".into());
+        settings.default_profile = "also-gone".into();
+        assert_eq!(settings.profile_choice("p1"), BrowserProfileChoice::Root("p1".into()));
+    }
+
+    #[test]
+    fn old_files_without_profiles_still_parse() {
+        let parsed: BrowserSettings =
+            serde_json::from_str(r#"{"headed":true,"profile_mode":"workspace"}"#).unwrap();
+        assert!(parsed.profiles.is_empty() && parsed.project_profiles.is_empty());
+        let out = serde_json::to_value(&parsed).unwrap();
+        assert!(out.get("profiles").is_none(), "empty fields stay out of app-state.json");
     }
 }

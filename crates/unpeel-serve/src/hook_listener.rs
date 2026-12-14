@@ -52,7 +52,27 @@ impl HookEventMessage {
     pub fn is_state_change(&self) -> bool {
         self.event_name.starts_with("__state__:")
     }
+
+    /// An agent's Browser MCP asked the person to take over its browser
+    /// (`browser_request_takeover`). Carried on the hook channel like the
+    /// state ping; `tool_name` holds the agent's reason.
+    pub fn browser_takeover_request(session_id: &str, reason: &str) -> Self {
+        Self {
+            session_id: session_id.to_owned(),
+            event_name: BROWSER_TAKEOVER_EVENT.to_owned(),
+            tool_name: Some(reason.to_owned()),
+            runtime_generation: None,
+            received_at: SystemTime::now(),
+        }
+    }
+
+    pub fn is_browser_takeover_request(&self) -> bool {
+        self.event_name == BROWSER_TAKEOVER_EVENT
+    }
 }
+
+const BROWSER_TAKEOVER_EVENT: &str = "__browser_takeover__";
+const BROWSER_TAKEOVER_REASON_MAX: usize = 280;
 
 /// Human-readable name for an approval dialog: the Session's label when its
 /// manifest is readable, else the short id. The raw ids stay in the body.
@@ -193,6 +213,7 @@ fn handle_mcp(
     headers: &std::collections::HashMap<String, String>,
     body: &[u8],
     hub: &Arc<ApprovalHub>,
+    events: &Sender<HookEventMessage>,
 ) {
     if !unpeel_core::mcp_auth::verify_auth(headers.get("x-unpeel-auth").map(String::as_str)) {
         respond(stream, "401 Unauthorized", r#"{"error":"unauthorized"}"#);
@@ -283,6 +304,31 @@ fn handle_mcp(
                 persist_grant(kind, &session_id, None);
             }
             approve(outcome, stream);
+        }
+        "/mcp/browser-takeover-request" => {
+            let Some(session_id) = field("session_id").filter(|id| {
+                !id.contains('/')
+                    && !id.contains("..")
+                    && unpeel_core::session_host::load_manifest(id).is_some()
+            }) else {
+                respond(
+                    stream,
+                    "400 Bad Request",
+                    r#"{"error":"a known session_id is required"}"#,
+                );
+                return;
+            };
+            let reason: String = field("reason")
+                .unwrap_or_else(|| "The agent needs a person in its browser.".into())
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(BROWSER_TAKEOVER_REASON_MAX)
+                .collect();
+            let _ = events.send(HookEventMessage::browser_takeover_request(
+                &session_id,
+                &reason,
+            ));
+            respond(stream, "200 OK", r#"{"ok":true}"#);
         }
         "/mcp/computer-permissions-needed" => {
             respond(stream, "200 OK", r#"{"ok":true}"#);
@@ -396,7 +442,7 @@ fn handle_connection(
             }
         }
         let path = path.to_string();
-        handle_mcp(&mut stream, &path, &headers, &body, hub);
+        handle_mcp(&mut stream, &path, &headers, &body, hub, events);
         return;
     }
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) else {

@@ -581,6 +581,65 @@ public struct RemoteMacClient: Sendable {
         return try decoder.decode(RemoteScreenshotRequestResponse.self, from: data)
     }
 
+    /// Browser Live: long-poll for the newest frame of the Session's agent
+    /// browser after `afterSeq`. Latest-frame semantics: a slow link skips
+    /// intermediate frames. Throws 409 (`no_browser`) when the Session has no
+    /// live browser and 410 when it closed.
+    public func browserLiveFrame(
+        sessionID: String,
+        afterSeq: UInt64,
+        waitMs: Int
+    ) async throws -> RemoteBrowserLiveFrame {
+        let data = try await perform(
+            path: "browser-live/frame",
+            query: [
+                "session_id": sessionID,
+                "after_seq": "\(afterSeq)",
+                "wait_ms": "\(waitMs)",
+            ],
+            timeout: TimeInterval(waitMs) / 1_000 + 8
+        )
+        return try decoder.decode(RemoteBrowserLiveFrame.self, from: data)
+    }
+
+    /// Take (or renew) the exclusive control lease on the Session's browser.
+    public func beginBrowserTakeover(sessionID: String) async throws -> RemoteBrowserTakeoverLease {
+        let data = try await perform(
+            path: "browser-takeover",
+            method: "POST",
+            body: try encoder.encode(RemoteBrowserTakeoverRequest(sessionID: sessionID))
+        )
+        return try decoder.decode(RemoteBrowserTakeoverLease.self, from: data)
+    }
+
+    /// Return control. Idempotent.
+    public func endBrowserTakeover(sessionID: String, leaseID: String?) async throws {
+        _ = try await perform(
+            path: "browser-takeover-end",
+            method: "POST",
+            body: try encoder.encode(
+                RemoteBrowserTakeoverEndRequest(sessionID: sessionID, leaseID: leaseID)
+            )
+        )
+    }
+
+    /// Send pointer/keyboard/text input. Accepted only from the lease holder.
+    public func sendBrowserInput(
+        sessionID: String,
+        leaseID: String,
+        events: [RemoteBrowserInputEvent]
+    ) async throws {
+        _ = try await perform(
+            path: "browser-live/input",
+            method: "POST",
+            body: try RemoteBrowserLiveWire.inputBody(
+                sessionID: sessionID,
+                leaseID: leaseID,
+                events: events
+            )
+        )
+    }
+
     /// Fetch a single artifact's full bytes, reassembling the offset-addressed
     /// chunks the Mac serves (each capped so it fits one relay frame). Returns
     /// the raw bytes plus its content type. `expectedSize` (from the listing)

@@ -1,0 +1,1287 @@
+//! Browser Live: watch and steer a Session's agent browser from a Controller.
+//!
+//! The pinned `agent-browser` native daemon streams its pinned tab over a
+//! loopback WebSocket (`<socket-dir>/unpeel-<session>.stream` holds the port)
+//! and accepts pointer/keyboard input on the same socket. This module bridges
+//! that socket into request/response `/mobile/browser-live/*` routes so the
+//! one shipped Host contract carries it over every transport (Direct, SSH
+//! stdio, Link) without a push channel:
+//!
+//! - `GET  /mobile/browser-live/frame` long-polls for the newest frame after
+//!   `after_seq`. Latest-frame semantics are the backpressure: a slow
+//!   Controller simply skips intermediate frames, never input.
+//! - `POST /mobile/browser-takeover` / `-end` take and return the Session's
+//!   single control lease. While a lease is live, Browser MCP write tools
+//!   refuse with `blocked: human_takeover` (see `takeover_blocks_agent`).
+//! - `POST /mobile/browser-live/input` forwards a bounded, typed event list,
+//!   only for the lease holder.
+//!
+//! Frames are credential-bearing ephemera: they live only in this process's
+//! memory and the response body, never on disk, in logs, or on the state bus.
+//! Controllers never see the engine port, its message names, or CDP.
+//!
+//! The engine socket has no authentication of its own; same-user code can
+//! already reach it. The lease is a product-level single-driver rule, not a
+//! security boundary (same caveat as Browser MCP).
+
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::controller_api::{ControllerPrincipal, ControllerRequest, ControllerResponse};
+
+/// Longest a frame long-poll may wait.
+pub const MAX_FRAME_WAIT_MS: u64 = 25_000;
+/// Viewers that stop polling for this long release the engine connection
+/// (unless a lease is live).
+const VIEWER_IDLE: Duration = Duration::from_secs(30);
+/// Default and maximum control lease lifetimes.
+pub const DEFAULT_LEASE_SECS: u64 = 600;
+pub const MAX_LEASE_SECS: u64 = 1_800;
+/// Bounds on one input request.
+pub const MAX_INPUT_EVENTS: usize = 64;
+const MAX_TEXT_CHARS: usize = 2_048;
+
+/// Largest engine frame the Host keeps (base64). Direct viewers receive it
+/// as is; relay viewers get a compact copy that fits the Relay's cap.
+const MAX_FRAME_JPEG_BASE64: usize = 3 * 1024 * 1024;
+/// Largest engine WebSocket message accepted.
+const MAX_ENGINE_MESSAGE: usize = 4 * 1024 * 1024;
+const LEASE_FILE: &str = "browser-takeover.json";
+/// An agent's open request for a person to take over (written by Browser
+/// MCP's `browser_request_takeover`, removed when that call returns).
+const REQUEST_FILE: &str = "browser-takeover-request.json";
+const REQUEST_MAX_AGE_MS: u64 = 31 * 60 * 1000;
+
+// ---------------------------------------------------------------------------
+// Routing
+// ---------------------------------------------------------------------------
+
+/// The shared router hook (called from `controller_api::route_uncached`).
+pub fn route(request: &ControllerRequest) -> Option<ControllerResponse> {
+    route_in(&Env::host(), request)
+}
+
+/// Filesystem locations, injectable for tests.
+#[derive(Clone)]
+pub(crate) struct Env {
+    socket_dir: PathBuf,
+    sessions_dir: PathBuf,
+    /// Unpeel home whose engine may switch a running daemon's stream on and
+    /// off. `None` (tests) never runs the engine.
+    engine_home: Option<PathBuf>,
+}
+
+impl Env {
+    fn host() -> Self {
+        let home = crate::app_paths::unpeel_home();
+        Self {
+            socket_dir: home.join("browser").join("sockets"),
+            sessions_dir: crate::session_host::session_dir("x")
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| home.join("app-sessions")),
+            engine_home: Some(home),
+        }
+    }
+
+    fn session_dir(&self, session_id: &str) -> PathBuf {
+        self.sessions_dir.join(session_id)
+    }
+}
+
+pub(crate) fn route_in(env: &Env, request: &ControllerRequest) -> Option<ControllerResponse> {
+    let result = match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/mobile/browser-live/state") => query_session(request).and_then(|id| state(env, &id)),
+        ("GET", "/mobile/browser-live/frame") => query_session(request).and_then(|id| {
+            let after = request
+                .query
+                .get("after_seq")
+                .map(|raw| raw.parse::<u64>().map_err(|_| fail(400, "invalid after_seq")))
+                .transpose()?
+                .unwrap_or(0);
+            let wait_ms = request
+                .query
+                .get("wait_ms")
+                .map(|raw| raw.parse::<u64>().map_err(|_| fail(400, "invalid wait_ms")))
+                .transpose()?
+                .unwrap_or(0)
+                .min(MAX_FRAME_WAIT_MS);
+            // Relay viewers get compact frames: the Relay carries one
+            // request at a time with a 512 KiB cap, so smaller frames are
+            // both faster and guaranteed to fit. `profile` overrides.
+            let compact = match request.query.get("profile").map(String::as_str) {
+                Some("compact") => true,
+                Some("full") => false,
+                Some(_) => return Err(fail(400, "profile must be compact or full")),
+                None => request.id.as_deref().is_some_and(|id| id.starts_with("relay:")),
+            };
+            frame(env, &id, after, Duration::from_millis(wait_ms), compact)
+        }),
+        ("POST", "/mobile/browser-takeover") => body_session(request).and_then(|id| {
+            let seconds = match request.body.get("leaseSeconds") {
+                None | Some(Value::Null) => DEFAULT_LEASE_SECS,
+                Some(value) => value
+                    .as_u64()
+                    .filter(|value| *value > 0)
+                    .ok_or_else(|| fail(400, "leaseSeconds must be a positive integer"))?
+                    .min(MAX_LEASE_SECS),
+            };
+            begin_takeover(env, &id, &request.principal, seconds)
+        }),
+        ("POST", "/mobile/browser-takeover-end") => body_session(request).and_then(|id| {
+            let lease = request.body.get("leaseID").and_then(Value::as_str);
+            end_takeover(env, &id, &request.principal, lease)
+        }),
+        ("POST", "/mobile/browser-live/input") => body_session(request).and_then(|id| {
+            let lease = request
+                .body
+                .get("leaseID")
+                .and_then(Value::as_str)
+                .ok_or_else(|| fail(400, "leaseID required"))?;
+            let events = request
+                .body
+                .get("events")
+                .and_then(Value::as_array)
+                .ok_or_else(|| fail(400, "events must be an array"))?;
+            input(env, &id, &request.principal, lease, events)
+        }),
+        _ => return None,
+    };
+    let (status, body) = match result {
+        Ok(body) => (200, body),
+        Err((status, body)) => (status, body),
+    };
+    Some(ControllerResponse {
+        id: request.id.clone(),
+        status,
+        body,
+    })
+}
+
+type Failure = (u16, Value);
+
+fn fail(status: u16, message: impl Into<String>) -> Failure {
+    (status, json!({ "error": message.into() }))
+}
+
+fn fail_code(status: u16, code: &str, message: impl Into<String>) -> Failure {
+    (status, json!({ "error": message.into(), "code": code }))
+}
+
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        && !id.contains("..")
+}
+
+fn query_session(request: &ControllerRequest) -> Result<String, Failure> {
+    let raw = request
+        .query
+        .get("session_id")
+        .or_else(|| request.query.get("sessionID"))
+        .map(|value| value.trim())
+        .unwrap_or_default();
+    valid_session_id(raw)
+        .then(|| raw.to_owned())
+        .ok_or_else(|| fail(400, "invalid session id"))
+}
+
+fn body_session(request: &ControllerRequest) -> Result<String, Failure> {
+    let raw = request
+        .body
+        .get("sessionID")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    valid_session_id(raw)
+        .then(|| raw.to_owned())
+        .ok_or_else(|| fail(400, "invalid session id"))
+}
+
+fn require_session(env: &Env, session_id: &str) -> Result<(), Failure> {
+    if env.session_dir(session_id).join("manifest.json").is_file() {
+        Ok(())
+    } else {
+        Err(fail(404, "unknown session"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+fn state(env: &Env, session_id: &str) -> Result<Value, Failure> {
+    require_session(env, session_id)?;
+    let available = daemon_pid(env, session_id).is_some();
+    let lease = live_lease(env, session_id);
+    let viewport = hub_viewer(session_id).map(|viewer| viewer.viewport());
+    Ok(json!({
+        "sessionID": session_id,
+        "available": available,
+        "takeover": lease.as_ref().map(Lease::public_json),
+        "takeoverRequest": read_request(&env.session_dir(session_id)),
+        "viewport": viewport.map(|(w, h)| json!({ "width": w, "height": h })),
+    }))
+}
+
+fn frame(
+    env: &Env,
+    session_id: &str,
+    after_seq: u64,
+    wait: Duration,
+    compact: bool,
+) -> Result<Value, Failure> {
+    require_session(env, session_id)?;
+    mark_viewing(&env.session_dir(session_id));
+    let viewer = ensure_viewer(env, session_id)?;
+    viewer.touch();
+    let deadline = Instant::now() + wait;
+    let shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+    let (shared, _) = viewer
+        .changed
+        .wait_timeout_while(shared, wait, |state| {
+            state.closed.is_none()
+                && state.latest.as_ref().is_none_or(|frame| frame.seq <= after_seq)
+                && Instant::now() < deadline
+        })
+        .unwrap_or_else(|p| p.into_inner());
+    let lease = live_lease(env, session_id);
+    let takeover = lease.as_ref().map(Lease::public_json);
+    let request = read_request(&env.session_dir(session_id));
+    if let Some(reason) = shared.closed.clone() {
+        if shared.latest.is_none() {
+            drop(shared);
+            drop_viewer(session_id, &viewer);
+            return Err(fail_code(410, "browser_closed", reason));
+        }
+    }
+    match shared.latest.as_ref() {
+        Some(frame) if frame.seq > after_seq => {
+            let (seq, width, height) = (frame.seq, frame.width, frame.height);
+            let mut jpeg = frame.jpeg_base64.clone();
+            let mut compacted = false;
+            if compact {
+                let cached = shared
+                    .compact
+                    .as_ref()
+                    .filter(|(cached_seq, _)| *cached_seq == seq)
+                    .map(|(_, data)| data.clone());
+                drop(shared);
+                let data = cached.or_else(|| {
+                    // Encode outside the lock so the pump keeps receiving.
+                    let data = compact::compact_base64(&jpeg)?;
+                    let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+                    if shared.latest.as_ref().is_some_and(|f| f.seq == seq) {
+                        shared.compact = Some((seq, data.clone()));
+                    }
+                    Some(data)
+                });
+                if let Some(data) = data {
+                    jpeg = data;
+                    compacted = true;
+                }
+            }
+            Ok(json!({
+                "sessionID": session_id,
+                "seq": seq,
+                "jpegBase64": jpeg,
+                // Always the page's size, so input maps in page space even
+                // when the image itself is compact.
+                "width": width,
+                "height": height,
+                "compact": compacted,
+                "takeover": takeover,
+                "takeoverRequest": request,
+            }))
+        }
+        latest => Ok(json!({
+            "sessionID": session_id,
+            "seq": latest.map_or(after_seq, |frame| frame.seq),
+            "unchanged": true,
+            "takeover": takeover,
+            "takeoverRequest": request,
+        })),
+    }
+}
+
+fn begin_takeover(
+    env: &Env,
+    session_id: &str,
+    principal: &ControllerPrincipal,
+    seconds: u64,
+) -> Result<Value, Failure> {
+    require_session(env, session_id)?;
+    if engine_stream_port(env, session_id).is_none() {
+        return Err(fail_code(409, "no_browser", "this Session has no live browser"));
+    }
+    let holder = principal_key(principal);
+    let _guard = lease_lock();
+    let now = unix_ms();
+    let lease = match live_lease(env, session_id) {
+        Some(existing) if existing.holder != holder => {
+            return Err(fail_code(
+                409,
+                "control_held",
+                "another Controller has control of this browser",
+            ));
+        }
+        Some(mut existing) => {
+            existing.expires_at_ms = now + seconds * 1000;
+            existing
+        }
+        None => Lease {
+            lease_id: new_lease_id(),
+            holder,
+            started_at_ms: now,
+            expires_at_ms: now + seconds * 1000,
+        },
+    };
+    write_lease(env, session_id, &lease).map_err(|_| fail(500, "could not record takeover"))?;
+    // Connect now so the first input does not wait on the handshake.
+    let _ = ensure_viewer(env, session_id).map(|viewer| viewer.touch());
+    Ok(lease.public_json())
+}
+
+fn end_takeover(
+    env: &Env,
+    session_id: &str,
+    principal: &ControllerPrincipal,
+    lease_id: Option<&str>,
+) -> Result<Value, Failure> {
+    if !valid_session_id(session_id) {
+        return Err(fail(400, "invalid session id"));
+    }
+    let holder = principal_key(principal);
+    let _guard = lease_lock();
+    if let Some(existing) = read_lease(env, session_id) {
+        let matches = lease_id.map_or(existing.holder == holder, |id| id == existing.lease_id);
+        if !matches {
+            return Err(fail_code(
+                409,
+                "control_held",
+                "another Controller has control of this browser",
+            ));
+        }
+        let _ = std::fs::remove_file(env.session_dir(session_id).join(LEASE_FILE));
+    }
+    Ok(json!({ "ended": true }))
+}
+
+fn input(
+    env: &Env,
+    session_id: &str,
+    principal: &ControllerPrincipal,
+    lease_id: &str,
+    events: &[Value],
+) -> Result<Value, Failure> {
+    require_session(env, session_id)?;
+    let Some(lease) = live_lease(env, session_id) else {
+        return Err(fail_code(409, "control_not_held", "take control first"));
+    };
+    if lease.lease_id != lease_id || lease.holder != principal_key(principal) {
+        return Err(fail_code(409, "control_not_held", "take control first"));
+    }
+    if events.len() > MAX_INPUT_EVENTS {
+        return Err(fail(400, "too many events"));
+    }
+    let mut messages = Vec::new();
+    for event in events {
+        messages.extend(translate_event(event).map_err(|message| fail(400, message))?);
+    }
+    let viewer = ensure_viewer(env, session_id)?;
+    viewer.touch();
+    for message in &messages {
+        viewer
+            .send(message)
+            .map_err(|_| fail_code(410, "browser_closed", "the browser connection closed"))?;
+    }
+    Ok(json!({ "accepted": events.len() }))
+}
+
+// ---------------------------------------------------------------------------
+// Input translation (Controller events → engine dashboard messages)
+// ---------------------------------------------------------------------------
+
+fn clamp_coord(value: Option<&Value>) -> Result<f64, String> {
+    let v = value
+        .and_then(Value::as_f64)
+        .ok_or_else(|| "pointer events need numeric x and y".to_string())?;
+    if !v.is_finite() {
+        return Err("pointer coordinates must be finite".into());
+    }
+    Ok(v.clamp(0.0, 16_384.0).round())
+}
+
+fn mods(event: &Value) -> u64 {
+    event.get("mods").and_then(Value::as_u64).unwrap_or(0) & 0b1111
+}
+
+fn bounded_str<'a>(event: &'a Value, key: &str, max: usize) -> Result<&'a str, String> {
+    let value = event.get(key).and_then(Value::as_str).unwrap_or("");
+    if value.chars().count() > max {
+        return Err(format!("{key} is too long"));
+    }
+    Ok(value)
+}
+
+pub(crate) fn translate_event(event: &Value) -> Result<Vec<Value>, String> {
+    let kind = event.get("kind").and_then(Value::as_str).unwrap_or("");
+    let action = event.get("action").and_then(Value::as_str).unwrap_or("");
+    match kind {
+        "pointer" => {
+            let x = clamp_coord(event.get("x"))?;
+            let y = clamp_coord(event.get("y"))?;
+            let event_type = match action {
+                "move" => "mouseMoved",
+                "down" => "mousePressed",
+                "up" => "mouseReleased",
+                "wheel" => "mouseWheel",
+                _ => return Err("pointer action must be move, down, up, or wheel".into()),
+            };
+            let button = match event.get("button").and_then(Value::as_str) {
+                None => {
+                    if matches!(action, "down" | "up") {
+                        "left"
+                    } else {
+                        "none"
+                    }
+                }
+                Some(b @ ("left" | "middle" | "right" | "none")) => b,
+                Some(_) => return Err("unknown pointer button".into()),
+            };
+            let clicks = if matches!(action, "down" | "up") {
+                event.get("clicks").and_then(Value::as_u64).unwrap_or(1).clamp(1, 3)
+            } else {
+                0
+            };
+            let mut message = json!({
+                "type": "input_mouse",
+                "eventType": event_type,
+                "x": x,
+                "y": y,
+                "button": button,
+                "clickCount": clicks,
+                "modifiers": mods(event),
+            });
+            if action == "wheel" {
+                let delta = |key: &str| {
+                    event
+                        .get(key)
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0)
+                        .clamp(-10_000.0, 10_000.0)
+                };
+                message["deltaX"] = json!(delta("dx"));
+                message["deltaY"] = json!(delta("dy"));
+            }
+            Ok(vec![message])
+        }
+        "key" => {
+            let event_type = match action {
+                "down" => "keyDown",
+                "up" => "keyUp",
+                _ => return Err("key action must be down or up".into()),
+            };
+            let key = bounded_str(event, "key", 32)?;
+            if key.is_empty() {
+                return Err("key events need a key".into());
+            }
+            let code = bounded_str(event, "code", 32)?;
+            let text = bounded_str(event, "text", 8)?;
+            let virtual_key = event
+                .get("keyCode")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| default_key_code(key))
+                .min(255);
+            let mut message = json!({
+                "type": "input_keyboard",
+                "eventType": event_type,
+                "key": key,
+                "code": code,
+                "windowsVirtualKeyCode": virtual_key,
+                "modifiers": mods(event),
+            });
+            if action == "down" && !text.is_empty() {
+                message["text"] = json!(text);
+            }
+            Ok(vec![message])
+        }
+        "text" => {
+            let value = bounded_str(event, "value", MAX_TEXT_CHARS)?;
+            let mut messages = Vec::new();
+            for ch in value.chars() {
+                if ch.is_control() && ch != '\n' {
+                    continue;
+                }
+                let (key, text) = if ch == '\n' {
+                    ("Enter".to_string(), "\r".to_string())
+                } else {
+                    (ch.to_string(), ch.to_string())
+                };
+                let code = default_key_code(&key);
+                messages.push(json!({
+                    "type": "input_keyboard", "eventType": "keyDown", "key": key,
+                    "code": "", "text": text, "windowsVirtualKeyCode": code, "modifiers": 0,
+                }));
+                messages.push(json!({
+                    "type": "input_keyboard", "eventType": "keyUp", "key": key,
+                    "code": "", "windowsVirtualKeyCode": code, "modifiers": 0,
+                }));
+            }
+            Ok(messages)
+        }
+        _ => Err("event kind must be pointer, key, or text".into()),
+    }
+}
+
+fn default_key_code(key: &str) -> u64 {
+    match key {
+        "Backspace" => 8,
+        "Tab" => 9,
+        "Enter" => 13,
+        "Shift" => 16,
+        "Control" => 17,
+        "Alt" => 18,
+        "Escape" => 27,
+        " " => 32,
+        "PageUp" => 33,
+        "PageDown" => 34,
+        "End" => 35,
+        "Home" => 36,
+        "ArrowLeft" => 37,
+        "ArrowUp" => 38,
+        "ArrowRight" => 39,
+        "ArrowDown" => 40,
+        "Delete" => 46,
+        "Meta" => 91,
+        other => {
+            let mut chars = other.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if c.is_ascii_alphabetic() => c.to_ascii_uppercase() as u64,
+                (Some(c), None) if c.is_ascii_digit() => c as u64,
+                _ => 0,
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Takeover lease (on disk so the Browser MCP process can honor it)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+struct Lease {
+    lease_id: String,
+    holder: String,
+    started_at_ms: u64,
+    expires_at_ms: u64,
+}
+
+impl Lease {
+    fn public_json(&self) -> Value {
+        json!({
+            "leaseID": self.lease_id,
+            "startedAtUnixMs": self.started_at_ms,
+            "expiresAtUnixMs": self.expires_at_ms,
+        })
+    }
+}
+
+fn lease_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn read_lease(env: &Env, session_id: &str) -> Option<Lease> {
+    read_lease_at(&env.session_dir(session_id).join(LEASE_FILE))
+}
+
+fn read_lease_at(path: &Path) -> Option<Lease> {
+    let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    Some(Lease {
+        lease_id: value.get("leaseID")?.as_str()?.to_owned(),
+        holder: value.get("holder")?.as_str()?.to_owned(),
+        started_at_ms: value.get("startedAtUnixMs")?.as_u64()?,
+        expires_at_ms: value.get("expiresAtUnixMs")?.as_u64()?,
+    })
+}
+
+fn live_lease(env: &Env, session_id: &str) -> Option<Lease> {
+    read_lease(env, session_id).filter(|lease| lease.expires_at_ms > unix_ms())
+}
+
+fn write_lease(env: &Env, session_id: &str, lease: &Lease) -> io::Result<()> {
+    let dir = env.session_dir(session_id);
+    let path = dir.join(LEASE_FILE);
+    let tmp = dir.join(format!(".{LEASE_FILE}.{}", std::process::id()));
+    let body = json!({
+        "leaseID": lease.lease_id,
+        "holder": lease.holder,
+        "startedAtUnixMs": lease.started_at_ms,
+        "expiresAtUnixMs": lease.expires_at_ms,
+    });
+    std::fs::write(&tmp, body.to_string())?;
+    std::fs::rename(&tmp, &path)
+}
+
+/// The open takeover request, if fresh: `{requestID, reason,
+/// requestedAtUnixMs}`. A stale file (its writer died) reads as none.
+fn read_request(session_dir: &Path) -> Option<Value> {
+    let raw = std::fs::read(session_dir.join(REQUEST_FILE)).ok()?;
+    let value: Value = serde_json::from_slice(&raw).ok()?;
+    let at = value.get("requestedAtUnixMs")?.as_u64()?;
+    if unix_ms().saturating_sub(at) > REQUEST_MAX_AGE_MS {
+        return None;
+    }
+    Some(json!({
+        "requestID": value.get("requestID")?.as_str()?,
+        "reason": value.get("reason")?.as_str()?,
+        "requestedAtUnixMs": at,
+    }))
+}
+
+/// Record an agent's request for a person to take over its browser.
+/// Returns the request id, which `clear_takeover_request` needs.
+pub fn write_takeover_request(session_id: &str, reason: &str) -> io::Result<String> {
+    if !valid_session_id(session_id) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid session id"));
+    }
+    let dir = crate::session_host::session_dir(session_id);
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let body = json!({
+        "requestID": request_id,
+        "reason": reason,
+        "requestedAtUnixMs": unix_ms(),
+    });
+    let tmp = dir.join(format!(".{REQUEST_FILE}.{}", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec(&body)?)?;
+    std::fs::rename(&tmp, dir.join(REQUEST_FILE))?;
+    Ok(request_id)
+}
+
+/// Remove the request only if it is still this caller's.
+pub fn clear_takeover_request(session_id: &str, request_id: &str) {
+    if !valid_session_id(session_id) {
+        return;
+    }
+    let dir = crate::session_host::session_dir(session_id);
+    let current = read_request(&dir)
+        .and_then(|value| value.get("requestID")?.as_str().map(str::to_owned));
+    if current.as_deref() == Some(request_id) || current.is_none() {
+        let _ = std::fs::remove_file(dir.join(REQUEST_FILE));
+    }
+}
+
+/// Browser MCP's write gate: true while a person holds a live control lease
+/// on this Session's browser.
+pub fn takeover_blocks_agent(session_id: &str) -> bool {
+    valid_session_id(session_id)
+        && read_lease_at(&crate::session_host::session_dir(session_id).join(LEASE_FILE))
+            .is_some_and(|lease| lease.expires_at_ms > unix_ms())
+}
+
+fn principal_key(principal: &ControllerPrincipal) -> String {
+    let identity = match principal {
+        ControllerPrincipal::PairedDevice { device_id, .. } => {
+            json!({ "kind": "paired_device", "deviceID": device_id })
+        }
+        ControllerPrincipal::OwnerTransport {
+            transport, subject, ..
+        } => json!({ "kind": "owner_transport", "transport": transport, "subject": subject }),
+    };
+    format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
+}
+
+fn new_lease_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Engine discovery
+// ---------------------------------------------------------------------------
+
+/// The engine daemon's stream port, read from its sidecar. Never runs the
+/// engine: `stream status` on a missing session would spawn a daemon.
+fn engine_stream_port(env: &Env, session_id: &str) -> Option<u16> {
+    daemon_pid(env, session_id)?;
+    std::fs::read_to_string(env.socket_dir.join(format!("unpeel-{session_id}.stream")))
+        .ok()?
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port > 0)
+}
+
+/// The Session's live engine daemon pid, from its sidecar.
+fn daemon_pid(env: &Env, session_id: &str) -> Option<i32> {
+    let pid: i32 = std::fs::read_to_string(env.socket_dir.join(format!("unpeel-{session_id}.pid")))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    (pid > 0 && process_alive(pid)).then_some(pid)
+}
+
+/// True while this Session's agent browser daemon is running. Published as
+/// the Session summary's additive `browserOpen`, so a Controller can offer
+/// the live view without polling. Reads the pid sidecar and probes liveness
+/// only; it never runs the engine (which could spawn a daemon).
+pub fn browser_open(session_id: &str) -> bool {
+    valid_session_id(session_id) && daemon_pid(&Env::host(), session_id).is_some()
+}
+
+/// The agent's open takeover request reason, if one is pending and fresh.
+/// Published as the Session summary's additive `browserTakeoverReason`.
+pub fn takeover_request_reason(session_id: &str) -> Option<String> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    read_request(&crate::session_host::session_dir(session_id))?
+        .get("reason")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Marker Browser MCP reads so it leaves the stream on while someone is
+/// watching (it switches streaming off when it starts a browser).
+pub const VIEWING_MARKER: &str = "browser-live-viewing";
+/// How long a viewing marker counts as fresh.
+pub const VIEWING_FRESH: Duration = Duration::from_secs(45);
+
+fn mark_viewing(session_dir: &Path) {
+    let path = session_dir.join(VIEWING_MARKER);
+    let stale = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .map(|at| at.elapsed().unwrap_or_default() > Duration::from_secs(5))
+        .unwrap_or(true);
+    if stale {
+        let _ = std::fs::write(&path, b"");
+    }
+}
+
+/// True while a Controller polled this Session's live view recently.
+pub fn being_watched(session_id: &str) -> bool {
+    valid_session_id(session_id)
+        && std::fs::metadata(crate::session_host::session_dir(session_id).join(VIEWING_MARKER))
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().unwrap_or_default() < VIEWING_FRESH)
+}
+
+/// Switch a running daemon's WebSocket stream on or off. Streaming is off
+/// unless someone is watching, so the unauthenticated loopback socket only
+/// exists while it is in use. Runs the engine only when the daemon's pid is
+/// alive: a stream command for a missing session would spawn a daemon.
+fn set_stream(env: &Env, session_id: &str, enable: bool) -> bool {
+    let Some(home) = env.engine_home.as_ref() else {
+        return false;
+    };
+    let Some(pid) = daemon_pid(env, session_id) else {
+        return false;
+    };
+    let Ok(engine) = crate::browser_engine::resolve(home) else {
+        return false;
+    };
+    let Ok(mut child) = std::process::Command::new(engine)
+        .args(["stream", if enable { "enable" } else { "disable" }])
+        .env("AGENT_BROWSER_NATIVE", "1")
+        .env("AGENT_BROWSER_SESSION", format!("unpeel-{session_id}"))
+        .env("AGENT_BROWSER_SOCKET_DIR", &env.socket_dir)
+        .env("NO_COLOR", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    ok && daemon_pid(env, session_id) == Some(pid)
+}
+
+fn process_alive(pid: i32) -> bool {
+    // SAFETY: signal 0 performs only the existence/permission check.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+// ---------------------------------------------------------------------------
+// Viewer hub: one engine connection per Session, shared by every poller
+// ---------------------------------------------------------------------------
+
+struct Frame {
+    seq: u64,
+    jpeg_base64: String,
+    width: u64,
+    height: u64,
+}
+
+#[derive(Default)]
+struct Shared {
+    latest: Option<Frame>,
+    /// The latest frame compacted for relay viewers: (seq, base64 JPEG).
+    /// Computed on first request and shared by every compact viewer.
+    compact: Option<(u64, String)>,
+    viewport: Option<(u64, u64)>,
+    closed: Option<String>,
+}
+
+struct Viewer {
+    port: u16,
+    shared: Mutex<Shared>,
+    changed: Condvar,
+    writer: Mutex<TcpStream>,
+    last_used: Mutex<Instant>,
+}
+
+impl Viewer {
+    fn touch(&self) {
+        *self.last_used.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.last_used
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .elapsed()
+    }
+
+    fn viewport(&self) -> (u64, u64) {
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .viewport
+            .unwrap_or((0, 0))
+    }
+
+    fn closed_reason(&self) -> Option<String> {
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .closed
+            .clone()
+    }
+
+    fn is_closed(&self) -> bool {
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .closed
+            .is_some()
+    }
+
+    fn send(&self, message: &Value) -> io::Result<()> {
+        let mut writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        write_client_frame(&mut *writer, 0x1, message.to_string().as_bytes())
+    }
+
+    fn close(&self, reason: &str) {
+        {
+            let mut shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+            if shared.closed.is_none() {
+                shared.closed = Some(reason.to_owned());
+            }
+        }
+        self.changed.notify_all();
+        let writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = writer.shutdown(Shutdown::Both);
+    }
+}
+
+fn hub() -> &'static Mutex<HashMap<String, Arc<Viewer>>> {
+    static HUB: OnceLock<Mutex<HashMap<String, Arc<Viewer>>>> = OnceLock::new();
+    HUB.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hub_viewer(session_id: &str) -> Option<Arc<Viewer>> {
+    hub()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(session_id)
+        .cloned()
+}
+
+fn drop_viewer(session_id: &str, viewer: &Arc<Viewer>) {
+    let mut hub = hub().lock().unwrap_or_else(|p| p.into_inner());
+    if hub.get(session_id).is_some_and(|current| Arc::ptr_eq(current, viewer)) {
+        hub.remove(session_id);
+    }
+}
+
+fn ensure_viewer(env: &Env, session_id: &str) -> Result<Arc<Viewer>, Failure> {
+    let port = match engine_stream_port(env, session_id) {
+        Some(port) => port,
+        None if set_stream(env, session_id, true) => {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Some(port) = engine_stream_port(env, session_id) {
+                    break port;
+                }
+                if Instant::now() >= deadline {
+                    return Err(fail_code(
+                        503,
+                        "browser_unreachable",
+                        "the browser stream did not start",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        None => return Err(fail_code(409, "no_browser", "this Session has no live browser")),
+    };
+    let mut hub = hub().lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(existing) = hub.get(session_id) {
+        if existing.port == port && !existing.is_closed() {
+            return Ok(Arc::clone(existing));
+        }
+        existing.close("replaced");
+    }
+    // A stream switched on a moment ago can publish its port just before
+    // it accepts connections; retry briefly.
+    let mut attempt = 0;
+    let stream = loop {
+        match connect_engine(port) {
+            Ok(stream) => break stream,
+            Err(_) if attempt < 10 => {
+                attempt += 1;
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => {
+                return Err(fail_code(
+                    503,
+                    "browser_unreachable",
+                    "the browser stream is unreachable",
+                ))
+            }
+        }
+    };
+    let reader = stream
+        .try_clone()
+        .map_err(|_| fail(500, "browser stream setup failed"))?;
+    let viewer = Arc::new(Viewer {
+        port,
+        shared: Mutex::new(Shared::default()),
+        changed: Condvar::new(),
+        writer: Mutex::new(stream),
+        last_used: Mutex::new(Instant::now()),
+    });
+    hub.insert(session_id.to_owned(), Arc::clone(&viewer));
+    drop(hub);
+
+    let pump_viewer = Arc::clone(&viewer);
+    let pump_session = session_id.to_owned();
+    let pump_env = env.clone();
+    let lease_path = env.session_dir(session_id).join(LEASE_FILE);
+    thread::Builder::new()
+        .name(format!("browser-live-{session_id}"))
+        .spawn(move || {
+            pump(&pump_viewer, reader, &lease_path);
+            drop_viewer(&pump_session, &pump_viewer);
+            // Nobody is watching any more: take the socket down.
+            if pump_viewer.closed_reason().as_deref() == Some("idle")
+                && hub_viewer(&pump_session).is_none()
+            {
+                let _ = std::fs::remove_file(pump_env.session_dir(&pump_session).join(VIEWING_MARKER));
+                set_stream(&pump_env, &pump_session, false);
+            }
+        })
+        .map_err(|_| fail(500, "browser stream setup failed"))?;
+    Ok(viewer)
+}
+
+/// Reads engine messages until the socket closes or every viewer has gone
+/// idle with no live lease.
+fn pump(viewer: &Arc<Viewer>, mut reader: TcpStream, lease_path: &Path) {
+    let _ = reader.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut seq: u64 = 0;
+    loop {
+        let message = match read_server_frame(&mut reader) {
+            Ok(message) => message,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                let leased = read_lease_at(lease_path)
+                    .is_some_and(|lease| lease.expires_at_ms > unix_ms());
+                if viewer.idle_for() > VIEWER_IDLE && !leased {
+                    viewer.close("idle");
+                    return;
+                }
+                if viewer.is_closed() {
+                    return;
+                }
+                continue;
+            }
+            Err(_) => {
+                viewer.close("the browser closed");
+                return;
+            }
+        };
+        match message {
+            ServerMessage::Ping(payload) => {
+                let mut writer = viewer.writer.lock().unwrap_or_else(|p| p.into_inner());
+                let _ = write_client_frame(&mut *writer, 0xA, &payload);
+            }
+            ServerMessage::Close => {
+                viewer.close("the browser closed");
+                return;
+            }
+            ServerMessage::Text(text) => {
+                let Ok(value) = serde_json::from_slice::<Value>(&text) else {
+                    continue;
+                };
+                apply_engine_message(viewer, &value, &mut seq);
+            }
+            ServerMessage::Other => {}
+        }
+    }
+}
+
+fn apply_engine_message(viewer: &Viewer, value: &Value, seq: &mut u64) {
+    match value.get("type").and_then(Value::as_str) {
+        Some("frame") => {
+            let Some(data) = value.get("data").and_then(Value::as_str) else {
+                return;
+            };
+            // Oversized frames are skipped (the next smaller one still
+            // arrives); anything that is not plain base64 is ignored.
+            if data.is_empty()
+                || data.len() > MAX_FRAME_JPEG_BASE64
+                || !data
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            {
+                return;
+            }
+            let metadata = value.get("metadata");
+            let dim = |key: &str| {
+                metadata
+                    .and_then(|m| m.get(key))
+                    .and_then(Value::as_f64)
+                    .map(|v| v.max(0.0) as u64)
+                    .unwrap_or(0)
+            };
+            *seq += 1;
+            let frame = Frame {
+                seq: *seq,
+                jpeg_base64: data.to_owned(),
+                width: dim("deviceWidth"),
+                height: dim("deviceHeight"),
+            };
+            {
+                let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+                if frame.width > 0 {
+                    shared.viewport = Some((frame.width, frame.height));
+                }
+                shared.latest = Some(frame);
+            }
+            viewer.changed.notify_all();
+        }
+        Some("status") => {
+            let w = value.get("viewportWidth").and_then(Value::as_u64);
+            let h = value.get("viewportHeight").and_then(Value::as_u64);
+            if let (Some(w), Some(h)) = (w, h) {
+                let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+                shared.viewport = Some((w, h));
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal RFC 6455 client over loopback TCP
+// ---------------------------------------------------------------------------
+
+fn connect_engine(port: u16) -> io::Result<TcpStream> {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut nonce = [0u8; 16];
+    nonce.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..16]);
+    let key = base64::engine::general_purpose::STANDARD.encode(nonce);
+    write!(
+        stream,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n\
+         Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    )?;
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 8 * 1024 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "oversized handshake"));
+        }
+        stream.read_exact(&mut byte)?;
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    if !head.starts_with("HTTP/1.1 101") {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "upgrade refused"));
+    }
+    let expected = {
+        use sha1::Digest as _;
+        let mut hasher = sha1::Sha1::new();
+        hasher.update(key.as_bytes());
+        hasher.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+        base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
+    };
+    let accepted = head.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("sec-websocket-accept") && value.trim() == expected
+        })
+    });
+    if !accepted {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad accept key"));
+    }
+    Ok(stream)
+}
+
+fn write_client_frame(stream: &mut impl Write, opcode: u8, payload: &[u8]) -> io::Result<()> {
+    let mut frame = Vec::with_capacity(payload.len() + 14);
+    frame.push(0x80 | opcode);
+    let len = payload.len();
+    if len < 126 {
+        frame.push(0x80 | len as u8);
+    } else if len <= u16::MAX as usize {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        frame.push(0x80 | 127);
+        frame.extend_from_slice(&(len as u64).to_be_bytes());
+    }
+    let mask: [u8; 4] = uuid::Uuid::new_v4().as_bytes()[..4].try_into().unwrap_or([7, 3, 1, 9]);
+    frame.extend_from_slice(&mask);
+    frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    stream.write_all(&frame)
+}
+
+enum ServerMessage {
+    Text(Vec<u8>),
+    Ping(Vec<u8>),
+    Close,
+    Other,
+}
+
+/// Reads one (possibly fragmented) server message. A timeout before the
+/// first byte surfaces as WouldBlock/TimedOut; once a frame has started, the
+/// rest is read to completion.
+fn read_server_frame(stream: &mut TcpStream) -> io::Result<ServerMessage> {
+    let mut message: Vec<u8> = Vec::new();
+    let mut message_opcode = None;
+    let mut first = true;
+    loop {
+        let mut head = [0u8; 2];
+        if first {
+            let n = stream.read(&mut head[..1])?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            read_fully(stream, &mut head[1..])?;
+        } else {
+            read_fully(stream, &mut head)?;
+        }
+        first = false;
+        let fin = head[0] & 0x80 != 0;
+        let opcode = head[0] & 0x0F;
+        let masked = head[1] & 0x80 != 0;
+        let mut len = (head[1] & 0x7F) as u64;
+        if len == 126 {
+            let mut ext = [0u8; 2];
+            read_fully(stream, &mut ext)?;
+            len = u16::from_be_bytes(ext) as u64;
+        } else if len == 127 {
+            let mut ext = [0u8; 8];
+            read_fully(stream, &mut ext)?;
+            len = u64::from_be_bytes(ext);
+        }
+        if len as usize > MAX_ENGINE_MESSAGE || message.len() + len as usize > MAX_ENGINE_MESSAGE {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "message too large"));
+        }
+        let mut mask = [0u8; 4];
+        if masked {
+            read_fully(stream, &mut mask)?;
+        }
+        let mut payload = vec![0u8; len as usize];
+        read_fully(stream, &mut payload)?;
+        if masked {
+            for (i, byte) in payload.iter_mut().enumerate() {
+                *byte ^= mask[i % 4];
+            }
+        }
+        match opcode {
+            0x8 => return Ok(ServerMessage::Close),
+            0x9 => return Ok(ServerMessage::Ping(payload)),
+            0xA => return Ok(ServerMessage::Other),
+            0x0..=0x2 => {
+                if opcode != 0 {
+                    message_opcode = Some(opcode);
+                }
+                message.extend_from_slice(&payload);
+                if fin {
+                    return Ok(match message_opcode {
+                        Some(0x1) => ServerMessage::Text(message),
+                        _ => ServerMessage::Other,
+                    });
+                }
+            }
+            _ => return Ok(ServerMessage::Other),
+        }
+    }
+}
+
+/// `read_exact` that keeps waiting through read timeouts once a frame began.
+fn read_fully(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
+    let mut filled = 0;
+    let started = Instant::now();
+    while filled < buf.len() {
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => filled += n,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                ) && started.elapsed() < Duration::from_secs(30) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+mod compact;
+
+#[cfg(test)]
+mod tests;
