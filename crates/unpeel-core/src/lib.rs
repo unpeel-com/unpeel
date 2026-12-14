@@ -118,6 +118,8 @@ pub mod runtime_catalog;
 #[cfg(feature = "native-host")]
 pub mod runtime_observer;
 #[cfg(feature = "native-host")]
+pub mod schedules;
+#[cfg(feature = "native-host")]
 pub mod session_artifacts;
 #[cfg(feature = "native-host")]
 pub mod session_host;

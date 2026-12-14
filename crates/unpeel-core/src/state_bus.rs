@@ -39,6 +39,8 @@ pub enum Change {
     Lifecycle,
     /// Controller pane layouts: `pane-layouts.json`.
     PaneLayouts,
+    /// Session schedules: `schedules.json`.
+    Schedules,
 }
 
 impl Change {
@@ -49,6 +51,7 @@ impl Change {
             Change::AppState => "app-state",
             Change::Lifecycle => "lifecycle",
             Change::PaneLayouts => "pane-layouts",
+            Change::Schedules => "schedules",
         }
     }
 }

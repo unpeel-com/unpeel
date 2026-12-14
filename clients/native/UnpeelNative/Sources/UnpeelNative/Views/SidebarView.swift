@@ -746,14 +746,15 @@ struct SidebarView: View {
         .overlay(alignment: .top) {
             SidebarTopGlassOverlay()
         }
-        // Scheduled-work scan (LaunchAgents + transcript links): now and
-        // every minute, so tree badges and the Activity list stay current.
-        .onAppear { store.refreshScheduledJobs() }
-        .onReceive(Self.scheduleTick) { _ in store.refreshScheduledJobs() }
+        // Session schedules: the state-bus ping refreshes edits from other
+        // frontends at once; this cheap mtime check picks up the worker's
+        // run results (last run / next run) without one.
+        .onAppear { store.refreshSchedules(force: true) }
+        .onReceive(Self.scheduleTick) { _ in store.refreshSchedules() }
     }
 
     private static let scheduleTick = Timer.publish(
-        every: 60, on: .main, in: .common
+        every: 10, on: .main, in: .common
     ).autoconnect()
 
     private var projectTreePanel: some View {
@@ -1729,7 +1730,13 @@ struct ProjectNodeView: View {
             onCopyTranscript: {
                 store.copyTranscriptMarkdown($0, entries: $1)
             },
-            onStopSchedule: { store.confirmStopSchedule($0) },
+            onSchedule: { edit, schedule in
+                if edit == .remove {
+                    store.confirmRemoveSchedule(schedule)
+                } else {
+                    store.applySchedule(edit, schedule)
+                }
+            },
             agentAccessRole: store.canSetAgentAccess(session.id)
                 ? store.agentAccessRole(for: session.id)
                 : nil,
@@ -2885,9 +2892,9 @@ struct SessionRowView: View {
     var isEditing = false
     /// Whether this session is opted into a "finished" phone push.
     var notifyWhenDone = false
-    /// Schedules (LaunchAgents) this Session set up: a clock badge on the
-    /// runtime mark and a Stop schedule item per job in the context menu.
-    var schedules: [ScheduledJob] = []
+    /// Schedules bound to this Session (the Host types their text into
+    /// it): a clock badge while any is on, and a submenu per schedule.
+    var schedules: [SessionSchedule] = []
     /// Whether Resume continues this stopped Session's provider conversation.
     /// Gates the Resume item
     /// (ProviderCapabilities.canRestart).
@@ -2938,7 +2945,7 @@ struct SessionRowView: View {
     /// host using the shared Settings ▸ Transcripts content toggles). The Int
     /// is the flyout's range pick: entry count, or 0 for the whole conversation.
     var onCopyTranscript: (String, Int) -> Void = { _, _ in }
-    var onStopSchedule: (ScheduledJob) -> Void = { _ in }
+    var onSchedule: (SessionSchedulesModel.Edit, SessionSchedule) -> Void = { _, _ in }
     /// This agent session's Agent access role (Read / Write / Create &
     /// remove); nil hides the submenu (not an agent, or not this Mac's Host).
     var agentAccessRole: McpRole? = nil
@@ -3080,7 +3087,7 @@ struct SessionRowView: View {
                     command: session.presentationCommand,
                     items: paneItems,
                     onFocus: onFocusPane,
-                    scheduled: !schedules.isEmpty
+                    scheduled: schedules.contains(where: \.enabled)
                 )
                 .padding(.leading, 3)
             }
@@ -3216,11 +3223,8 @@ struct SessionRowView: View {
         Button("Copy session ID") {
             copyToPasteboard("Unpeel Session ID: \(session.id)")
         }
-        // Schedules this Session set up (its transcript names the job).
-        ForEach(schedules) { job in
-            Button("Stop schedule “\(job.displayName)” (\(job.schedule))…") {
-                onStopSchedule(job)
-            }
+        ForEach(schedules) { schedule in
+            SessionScheduleMenu(schedule: schedule, onSchedule: onSchedule)
         }
         Divider()
         // Stop is the non-destructive "clear it out": kill the hosted
@@ -4327,5 +4331,33 @@ private struct HoverMarqueeSessionTitleTrack: View {
                 Color.black.frame(width: Self.fadeWidth)
             }
         }
+    }
+}
+
+
+/// One schedule's verbs, shared by the tree row and the Activity list.
+struct SessionScheduleMenu: View {
+    let schedule: SessionSchedule
+    let onSchedule: (SessionSchedulesModel.Edit, SessionSchedule) -> Void
+
+    var body: some View {
+        Menu("\(schedule.enabled ? "Scheduled" : "Paused"): \(Self.short(schedule.title)) · \(schedule.timing.description)") {
+            Button("Send now") { onSchedule(.runNow, schedule) }
+            if schedule.enabled {
+                Button("Pause") { onSchedule(.pause, schedule) }
+            } else {
+                Button("Resume") { onSchedule(.resume, schedule) }
+            }
+            Button("Copy message") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(schedule.text, forType: .string)
+            }
+            Divider()
+            Button("Remove schedule…") { onSchedule(.remove, schedule) }
+        }
+    }
+
+    static func short(_ text: String, limit: Int = 32) -> String {
+        text.count > limit ? String(text.prefix(limit - 1)) + "…" : text
     }
 }

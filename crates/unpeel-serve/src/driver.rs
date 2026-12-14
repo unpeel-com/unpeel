@@ -625,6 +625,8 @@ pub struct HostRuntime {
     unread_ids: HashSet<String>,
     /// Removes stopped Sessions past the keep limit (`retention.rs`).
     retention: crate::retention::Retention,
+    /// Delivers due session schedules (`schedule_runner.rs`).
+    schedules: crate::schedule_runner::ScheduleRunner,
     /// Last Host-wide sweep of abandoned resumable uploads.
     last_upload_sweep: Option<Instant>,
     last_activity_state_signature: Option<crate::activity_snapshot::ActivityStateSignature>,
@@ -775,6 +777,7 @@ impl HostRuntime {
             pty_core,
             pty_core_status: None,
             retention: crate::retention::Retention::default(),
+            schedules: crate::schedule_runner::ScheduleRunner::default(),
             last_upload_sweep: None,
             browser_engine_rx: if browser_engine_install_enabled() {
                 Some(spawn_browser_engine_install(&home))
@@ -910,6 +913,7 @@ impl HostRuntime {
             self.sweep_retention(&mut emitted);
             self.sweep_incomplete_uploads();
         }
+        self.schedules.step(&self.model.rows);
         self.reconcile_link(&mut emitted);
         self.supervise_streamer(&mut emitted);
         self.supervise_pty_core(&mut emitted);

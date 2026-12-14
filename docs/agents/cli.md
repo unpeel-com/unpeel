@@ -249,6 +249,18 @@ The Host verb is `integrations.install` (`POST /mobile/integrations/install`,
 `{"runtimeID": …}`), and bootstrap's `availableAgents` rows carry
 `integrationInstallable`/`integrationInstalled`, plus the package's `integrationSummary` / `integrationManualCommand` and the Host's `mcpShimPath`, for the per-command Install integration on Settings ▸ Commands.
 
+### Session schedules (`unpeel schedules`)
+
+`unpeel schedules [list] [--session ID] [--json]`,
+`unpeel schedules add <session> <text…> --time HH:MM [--days mon,fri|weekdays] | --every MIN | --at "YYYY-MM-DD HH:MM" | --in MIN`,
+and `unpeel schedules rm|pause|resume|run <schedule-id>`. Outside a Session
+the user edits `schedules.json` directly (`created_by: "user"`, then
+`state_bus::flush()`); inside one, add/rm/pause/resume take the MCP
+`sessions` schedule actions and their policy, and `run` is refused (it is
+the user's). `run` only marks the schedule due; the worker delivers it
+within 15 s once the Session is idle. Model and runner:
+`sessions-mcp.md` ▸ Session schedules.
+
 ### File openers (`unpeel settings openers`)
 
 ```text

@@ -18,11 +18,6 @@ import SwiftUI
 struct SidebarActivityPanel: View {
     @ObservedObject var store: UnpeelStore
     @ObservedObject var model: GlobalActivityMenuModel
-    /// Scheduled agent jobs outside Unpeel (LaunchAgents), Local only —
-    /// the store's shared scan (the tree badges read it too).
-    private var scheduled: ScheduledJobsModel { store.scheduledJobs }
-    /// The schedule a Stop button asked to turn off, awaiting confirmation.
-    @State private var pendingStop: ScheduledJob?
 
     private var activity: GlobalActivityMenuSessions { model.activity }
 
@@ -35,7 +30,7 @@ struct SidebarActivityPanel: View {
                     sectionLabel("Recent")
                     SidebarRecentSkeleton()
                         .transition(.opacity)
-                } else if activity.rowCount == 0 && recent.isEmpty && scheduledJobs.isEmpty {
+                } else if activity.rowCount == 0 && recent.isEmpty && schedules.isEmpty {
                     emptyState
                 } else {
                     // Attention is actionable, so blockers lead Active.
@@ -58,10 +53,10 @@ struct SidebarActivityPanel: View {
                             recentRow(entry).transition(.opacity)
                         }
                     }
-                    if !scheduledJobs.isEmpty {
+                    if !schedules.isEmpty {
                         sectionLabel("Scheduled")
-                        ForEach(scheduledJobs) { job in
-                            scheduledRow(job).transition(.opacity)
+                        ForEach(schedules) { schedule in
+                            scheduledRow(schedule).transition(.opacity)
                         }
                     }
                 }
@@ -79,24 +74,7 @@ struct SidebarActivityPanel: View {
         .mask(SidebarListFadeMask())
         .onAppear {
             model.refreshWorkspaceMetadata()
-            store.refreshScheduledJobs()
-        }
-        .confirmationDialog(
-            "Stop this schedule?",
-            isPresented: Binding(
-                get: { pendingStop != nil },
-                set: { if !$0 { pendingStop = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingStop
-        ) { job in
-            Button("Stop schedule", role: .destructive) {
-                scheduled.stop(job, projects: projectList)
-                pendingStop = nil
-            }
-            Button("Cancel", role: .cancel) { pendingStop = nil }
-        } message: { job in
-            Text("\(job.displayName) (\(job.schedule)) won't run again until you turn it back on. Its job file is kept.")
+            store.refreshSchedules(force: true)
         }
         // Stop/Remove normally confirm inline on the tree row, which this
         // mode hides — confirm here instead.
@@ -227,106 +205,81 @@ struct SidebarActivityPanel: View {
 
     private static let recentLimit = 50
 
-    private var projectList: [Project] { Array(store.displayProjectsByID.values) }
 
-    private var scheduledJobs: [ScheduledJob] {
-        store.selectedHostScope == .local ? scheduled.jobs : []
-    }
-
-    /// Active schedules keyed by the Session whose conversation names them.
-    private var schedulesBySession: [String: [ScheduledJob]] {
-        var result: [String: [ScheduledJob]] = [:]
-        for job in scheduledJobs where !job.disabled {
-            if let owner = scheduled.owners[job.label] { result[owner, default: []].append(job) }
+    /// On first, then paused; each group soonest first.
+    private var schedules: [SessionSchedule] {
+        store.visibleSchedules.sorted { a, b in
+            if a.enabled != b.enabled { return a.enabled }
+            return (a.nextRun ?? .distantFuture) < (b.nextRun ?? .distantFuture)
         }
-        return result
     }
 
-    /// The live Session that set this job up, when its transcript says so.
-    private func owningSession(_ job: ScheduledJob) -> SessionEntry? {
-        scheduled.owners[job.label].flatMap { store.displaySessionsByID[$0] }
+    /// Schedules that are on, keyed by the Session they type into.
+    private var enabledSchedulesBySession: [String: [SessionSchedule]] {
+        Dictionary(grouping: schedules.filter(\.enabled), by: \.sessionID)
     }
 
-
-    private func scheduledRow(_ job: ScheduledJob) -> some View {
-        let owner = owningSession(job)
-        var parts = [job.schedule]
-        if let owner {
-            parts.append("from \(owner.label.isEmpty ? "Untitled session" : owner.label)")
-        } else if let projectID = job.projectID, store.displayProjectsByID[projectID] != nil {
-            parts.append(store.activityProjectName(projectID))
+    private func scheduledRow(_ schedule: SessionSchedule) -> some View {
+        let session = store.displaySessionsByID[schedule.sessionID]
+        var parts = [schedule.timing.description]
+        if let session {
+            parts.append(session.label.isEmpty ? "Untitled session" : session.label)
+        } else {
+            parts.append("session removed")
         }
-        if job.disabled {
-            parts.append("Off")
-        } else if job.running {
-            parts.append("Running now")
-        } else if let exit = job.lastExit, exit != "0", !exit.hasPrefix("(never") {
-            parts.append("Last run failed (\(exit))")
-        } else if let next = job.nextRun {
+        if !schedule.enabled {
+            parts.append("Paused")
+        } else if let next = schedule.nextRun {
             parts.append("next \(Self.untilString(next))")
         }
-        let command = job.agentCommand ?? ""
-        let leading: AnyView = job.running
-            ? AnyView(BrailleSpinner(color: Theme.toolSpinnerColor(forCommand: command)))
-            : job.agentCommand == nil
-                ? AnyView(Image(systemName: "clock")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.mutedForeground))
-                : AnyView(ToolIconView(command: command, size: SidebarRecentRow.iconSize))
+        if schedule.lastRunFailed {
+            parts.append("last send failed")
+        } else if schedule.lastRunSkipped, let result = schedule.lastResult {
+            parts.append("last " + result.replacingOccurrences(of: "skipped: ", with: "skipped — "))
+        }
+        let command = session?.command ?? ""
+        let leading: AnyView = session == nil
+            ? AnyView(Image(systemName: "clock")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.mutedForeground))
+            : AnyView(ToolIconView(command: command, size: SidebarRecentRow.iconSize))
         return SidebarRecentRow(
-            title: job.displayName,
+            title: schedule.title,
             subtitle: parts.joined(separator: " · "),
             command: command,
             alive: true,
             leading: leading,
-            // The badge marks a Session that owns schedules; a row in the
-            // Scheduled section needs no badge to say it's scheduled.
+            // A row in the Scheduled section needs no badge to say so.
             scheduled: false,
-            onStopSchedule: job.disabled ? nil : { pendingStop = job }
+            // Stop = pause: reversible, one click, no dialog.
+            onStopSchedule: schedule.enabled ? { store.applySchedule(.pause, schedule) } : nil
         ) {
-            // Linked: open the Session that set it up. Otherwise its log.
-            if let owner {
-                store.revealSessionInSidebar(owner.id)
-            } else {
-                openScheduledOutput(job)
-            }
+            if session != nil { store.revealSessionInSidebar(schedule.sessionID) }
         }
-        .opacity(job.disabled ? 0.55 : 1)
-        .help(job.label)
+        .opacity(schedule.enabled ? 1 : 0.55)
+        .help(schedule.text)
         .contextMenu {
-            if job.disabled {
-                Button("Turn on schedule") { scheduled.turnOn(job, projects: projectList) }
+            Button("Send now") { store.applySchedule(.runNow, schedule) }
+                .disabled(session == nil)
+            if schedule.enabled {
+                Button("Pause") { store.applySchedule(.pause, schedule) }
             } else {
-                Button("Run now") { scheduled.runNow(job, projects: projectList) }
-                    .disabled(job.running)
-                Button("Stop schedule…") { pendingStop = job }
+                Button("Resume") { store.applySchedule(.resume, schedule) }
+                    .disabled(session == nil)
             }
-            if let owner {
-                Button("Open session that set it up") { store.revealSessionInSidebar(owner.id) }
+            if session != nil {
+                Button("Open session") { store.revealSessionInSidebar(schedule.sessionID) }
             }
-            if let log = job.logPath, FileManager.default.fileExists(atPath: log) {
-                Button("Open log") { NSWorkspace.shared.open(URL(fileURLWithPath: log)) }
+            Button("Copy message") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(schedule.text, forType: .string)
+            }
+            Button("Copy schedule ID") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(schedule.id, forType: .string)
             }
             Divider()
-            Button("Show script in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: job.program)])
-            }
-            Button("Show job file in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: job.plistPath)])
-            }
-            Button("Copy job label") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(job.label, forType: .string)
-            }
-        }
-    }
-
-    /// Click: the run's log if it has one, else the job file in Finder.
-    private func openScheduledOutput(_ job: ScheduledJob) {
-        if let log = job.logPath, FileManager.default.fileExists(atPath: log) {
-            NSWorkspace.shared.open(URL(fileURLWithPath: log))
-        } else {
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: job.plistPath)])
+            Button("Remove schedule…") { store.confirmRemoveSchedule(schedule) }
         }
     }
 
@@ -366,16 +319,17 @@ struct SidebarActivityPanel: View {
             message: entry.message,
             age: RecentActivityView.ageString(entry.date)
         )
-        let schedules = schedulesBySession[entry.sessionID] ?? []
+        let schedules = enabledSchedulesBySession[entry.sessionID] ?? []
         return SidebarRecentRow(
             title: session?.label ?? entry.title,
             subtitle: project.isEmpty ? event : "\(project) · \(event)",
             command: entry.command,
             alive: session != nil,
             scheduled: !schedules.isEmpty,
-            // One schedule: stop it from here. Several: the Scheduled
+            // One schedule: pause it from here. Several: the Scheduled
             // section below lists each with its own Stop.
-            onStopSchedule: schedules.count == 1 ? { pendingStop = schedules[0] } : nil
+            onStopSchedule: schedules.count == 1
+                ? { store.applySchedule(.pause, schedules[0]) } : nil
         ) {
             store.revealSessionInSidebar(entry.sessionID)
         }

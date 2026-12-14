@@ -702,6 +702,9 @@ const SESSIONS_ACTIONS: &[(&str, &str)] = &[
     ("report", "report_to_group"),
     ("create", "create_session"),
     ("close", "close_session"),
+    ("schedule", "schedule_message"),
+    ("schedules", "list_schedules"),
+    ("unschedule", "remove_schedule"),
 ];
 
 const AGENTS_ACTIONS: &[(&str, &str)] = &[
@@ -986,6 +989,9 @@ fn run_sessions_tool(name: &str, arguments: &Value) -> Result<String, String> {
         "list_worktrees" => tool_list_worktrees(arguments),
         "create_session" => tool_create_session(arguments),
         "close_session" => tool_close_session(arguments),
+        "schedule_message" => tool_schedule_message(arguments),
+        "list_schedules" => tool_list_schedules(arguments),
+        "remove_schedule" => tool_remove_schedule(arguments),
         _ => Err(format!("Unknown tool: {name}")),
     }
 }
@@ -1486,7 +1492,8 @@ fn sessions_tool_definition() -> Value {
     small screen/output reads. Runtime conversations belong to 'agents'. Reads are open; every \
     write to another session follows the user's live policy and asks for approval by default. \
     'create' and 'close' work only when the user granted this session the Create & remove role; \
-    'close' only removes sessions this session created. \
+    'close' only removes sessions this session created. 'schedule' types a message into a \
+    session (default: yours) later or on a repeat — use it, not cron/launchd. \
     {\"action\":\"help\"} returns full \
     per-action docs and required params.",
         "inputSchema": {
@@ -1522,6 +1529,13 @@ fn sessions_tool_definition() -> Value {
                 "cwd": { "type": "string", "description": "create: working directory (default: yours)" },
                 "project_id": { "type": "string", "description": "create: sidebar project (default: yours)" },
                 "label": { "type": "string", "description": "create: sidebar title" },
+                "schedule_id": { "type": "string" },
+                "time": { "type": "string", "description": "schedule: daily HH:MM" },
+                "weekdays": { "type": "array", "items": { "type": "string" } },
+                "every_minutes": { "type": "integer" },
+                "at": { "type": "string" },
+                "in_minutes": { "type": "integer" },
+                "enabled": { "type": "boolean" },
                 "help_for": { "type": "string", "description": "help: docs for one action only" },
             },
             "required": ["action"],
@@ -1883,6 +1897,63 @@ pub(crate) fn legacy_sessions_tool_definitions() -> Vec<Value> {
                     "submit": { "type": "boolean", "description": "Press Enter after the text (default true)" },
                 },
                 "required": ["session_id", "text"],
+                "additionalProperties": false,
+            },
+        }),
+        json!({
+            "name": "schedule_message",
+            "description": "Schedule text to be typed into a session later, once or on a \
+        repeat, so the agent there runs it as an ordinary turn (visible in the sidebar, \
+        transcripted, notifying). Use this instead of OS schedulers (launchd, cron, systemd \
+        timers) when the user asks for something recurring or later, e.g. 'every morning \
+        check X' or 'remind me in 30 minutes'. The default target is your own session: the \
+        text arrives in your conversation prefixed with '[scheduled message, id:<id>, <when>]'. \
+        Write the text as a complete, self-contained instruction — when it arrives you may \
+        have little context left. Give exactly one timing: time (daily \"HH:MM\", optionally \
+        with weekdays), every_minutes (min 5), at (once, \"YYYY-MM-DD HH:MM\" local time), or \
+        in_minutes (once). A due message waits while the target agent is busy (up to an hour), \
+        is skipped while the session is stopped (it is never restarted for you), and runs only \
+        while the Unpeel Host is running. Targeting another session follows the same \
+        approval policy as send_text. Pass schedule_id to update an existing schedule's text, \
+        timing, or enabled (false pauses it). The user sees every schedule and can stop it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "The message to type (max 8 KiB)" },
+                    "session_id": { "type": "string", "description": "Target session (default: your own)" },
+                    "time": { "type": "string", "description": "Daily at local HH:MM" },
+                    "weekdays": { "type": "array", "items": { "type": "string" }, "description": "With time: mon..sun, weekdays, weekends" },
+                    "every_minutes": { "type": "integer", "description": "Repeat every N minutes (min 5)" },
+                    "at": { "type": "string", "description": "Once at local YYYY-MM-DD HH:MM" },
+                    "in_minutes": { "type": "integer", "description": "Once, N minutes from now" },
+                    "schedule_id": { "type": "string", "description": "Update this schedule instead of creating one" },
+                    "enabled": { "type": "boolean", "description": "Update: false pauses, true resumes" },
+                },
+                "additionalProperties": false,
+            },
+        }),
+        json!({
+            "name": "list_schedules",
+            "description": "List this workspace's schedules: id, target session, text, when it \
+        runs, next and last run, and the last result (delivered / skipped: … / failed: …).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string", "description": "Only schedules targeting this session" },
+                },
+                "additionalProperties": false,
+            },
+        }),
+        json!({
+            "name": "remove_schedule",
+            "description": "Delete a schedule. Agents can remove schedules that target their own \
+        session or that they created; others belong to the user.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "schedule_id": { "type": "string", "description": "Schedule id from schedules" },
+                },
+                "required": ["schedule_id"],
                 "additionalProperties": false,
             },
         }),
@@ -2923,6 +2994,172 @@ fn tool_send_text(args: &Value) -> Result<String, String> {
             ""
         }
     ))
+}
+
+// MARK: - Session schedules (`crate::schedules`)
+
+fn schedule_timing_spec(args: &Value) -> crate::schedules::TimingSpec {
+    let weekdays = match args.get("weekdays") {
+        Some(Value::Array(days)) => days
+            .iter()
+            .filter_map(|day| match day {
+                Value::String(text) => Some(text.clone()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            })
+            .collect(),
+        Some(Value::String(text)) => text.split(',').map(|day| day.trim().to_string()).collect(),
+        _ => Vec::new(),
+    };
+    let minutes = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_u64)
+            .map(|value| value.min(u64::from(u32::MAX)) as u32)
+    };
+    crate::schedules::TimingSpec {
+        time: optional_trimmed_str(args, "time").map(str::to_string),
+        weekdays,
+        every_minutes: minutes("every_minutes"),
+        at: optional_trimmed_str(args, "at").map(str::to_string),
+        in_minutes: minutes("in_minutes"),
+    }
+}
+
+/// Agents manage schedules that target their own session or that they made;
+/// everything else is the user's.
+fn caller_may_manage_schedule(caller_id: &str, schedule: &crate::schedules::Schedule) -> bool {
+    schedule.session_id == caller_id || schedule.created_by == format!("session:{caller_id}")
+}
+
+fn schedule_receipt(verb: &str, schedule: &crate::schedules::Schedule) -> String {
+    let next = match (schedule.enabled, schedule.next_run_at_ms) {
+        (true, Some(next)) => format!("next run {}", crate::schedules::format_local(next)),
+        _ => "paused".to_string(),
+    };
+    format!(
+        "{verb} schedule {} ({}) for session {}; {next}. When due, the Host types the text into \
+that session prefixed with '[scheduled message, id:{}, …]'. Manage it with schedules / \
+schedule (schedule_id) / unschedule.",
+        schedule.id,
+        schedule.timing.describe(),
+        schedule.session_id,
+        schedule.id,
+    )
+}
+
+fn tool_schedule_message(args: &Value) -> Result<String, String> {
+    let caller_id = caller_manifest()
+        .map(|manifest| manifest.session.id)
+        .ok_or_else(read_denied_message)?;
+    let now = crate::schedules::now_ms();
+    let spec = schedule_timing_spec(args);
+
+    if let Some(schedule_id) = optional_trimmed_str(args, "schedule_id") {
+        let text = match optional_trimmed_str(args, "text") {
+            Some(text) => Some(crate::schedules::validate_text(text)?),
+            None => None,
+        };
+        let timing = if spec.is_empty() { None } else { Some(spec.resolve(now)?) };
+        let enabled = args.get("enabled").and_then(Value::as_bool);
+        let updated = crate::schedules::edit(|file| {
+            let schedule = file
+                .schedules
+                .iter_mut()
+                .find(|schedule| schedule.id == schedule_id)
+                .ok_or_else(|| format!("No schedule '{schedule_id}'. Use action 'schedules'."))?;
+            if !caller_may_manage_schedule(&caller_id, schedule) {
+                return Err("That schedule belongs to the user: this session neither is its \
+target nor created it."
+                    .into());
+            }
+            if let Some(text) = text {
+                schedule.text = text;
+            }
+            let retimed = timing.is_some();
+            if let Some(timing) = timing {
+                schedule.timing = timing;
+            }
+            if let Some(enabled) = enabled {
+                schedule.enabled = enabled;
+            }
+            if retimed || (enabled == Some(true)) {
+                schedule.next_run_at_ms = schedule.timing.next_after(now);
+                if schedule.next_run_at_ms.is_none() {
+                    return Err("That time is already in the past.".into());
+                }
+            }
+            Ok(schedule.clone())
+        })?;
+        return Ok(schedule_receipt("Updated", &updated));
+    }
+
+    let text = required_str(args, "text")?;
+    let target = optional_trimmed_str(args, "session_id")
+        .map(str::to_string)
+        .unwrap_or_else(|| caller_id.clone());
+    if target == caller_id {
+        // Scheduling for yourself is a delayed, user-visible reminder, not a
+        // self-write loop: allowed without a prompt.
+    } else {
+        // Another session: the same live write policy (and prompt) as send_text.
+        require_session(&target, WriteAccess::Write)?;
+    }
+    if load_manifest(&target).is_none() {
+        return Err(format!(
+            "Unknown session id '{target}'. Use list_sessions to find valid targets."
+        ));
+    }
+    let timing = spec.resolve(now)?;
+    let created = crate::schedules::edit(|file| {
+        crate::schedules::insert(
+            file,
+            crate::schedules::NewSchedule {
+                session_id: target.clone(),
+                text: text.to_string(),
+                timing,
+                created_by: format!("session:{caller_id}"),
+            },
+            now,
+        )
+    })?;
+    Ok(schedule_receipt("Created", &created))
+}
+
+fn tool_list_schedules(args: &Value) -> Result<String, String> {
+    let filter = optional_trimmed_str(args, "session_id");
+    let file = crate::schedules::load()?;
+    let listed: Vec<Value> = file
+        .schedules
+        .iter()
+        .filter(|schedule| filter.is_none_or(|id| schedule.session_id == id))
+        .map(crate::schedules::summary_json)
+        .collect();
+    if listed.is_empty() {
+        return Ok("No schedules.".into());
+    }
+    serde_json::to_string_pretty(&json!({ "schedules": listed })).map_err(|e| e.to_string())
+}
+
+fn tool_remove_schedule(args: &Value) -> Result<String, String> {
+    let caller_id = caller_manifest()
+        .map(|manifest| manifest.session.id)
+        .ok_or_else(read_denied_message)?;
+    let schedule_id = required_str(args, "schedule_id")?;
+    crate::schedules::edit(|file| {
+        let index = file
+            .schedules
+            .iter()
+            .position(|schedule| schedule.id == schedule_id)
+            .ok_or_else(|| format!("No schedule '{schedule_id}'. Use action 'schedules'."))?;
+        if !caller_may_manage_schedule(&caller_id, &file.schedules[index]) {
+            return Err("That schedule belongs to the user: this session neither is its \
+target nor created it."
+                .into());
+        }
+        file.schedules.remove(index);
+        Ok(())
+    })?;
+    Ok(format!("Removed schedule {schedule_id}."))
 }
 
 fn tool_send_keys(args: &Value) -> Result<String, String> {

@@ -397,41 +397,46 @@ final class UnpeelStore: ObservableObject {
     /// spinner/bell. Deliberately not persisted.
     @Published var activitySidebarVisible = false
 
-    /// Scheduled agent jobs outside Unpeel (LaunchAgents) and the Sessions
-    /// whose conversations set them up. Shared by the project tree (clock
-    /// badge, Stop schedule) and the sidebar Activity list. Local only.
-    lazy var scheduledJobs: ScheduledJobsModel = {
-        let model = ScheduledJobsModel()
+    /// Session schedules (`schedules.json`, run by the Host worker): the
+    /// project tree's clock badge and schedule menu, and the Activity list's
+    /// Scheduled section. Local only until the Host protocol carries them.
+    lazy var sessionSchedules: SessionSchedulesModel = {
+        let model = SessionSchedulesModel()
         model.onChange = { [weak self] in self?.objectWillChange.send() }
         return model
     }()
 
-    func refreshScheduledJobs() {
+    func refreshSchedules(force: Bool = false) {
         guard selectedHostScope == .local else { return }
-        scheduledJobs.refresh(
-            projects: Array(displayProjectsByID.values),
-            sessions: Array(displaySessionsByID.values)
-        )
+        sessionSchedules.reload(home: LaunchConfig.unpeelDir, force: force)
     }
 
-    /// Active schedules this Session set up (its transcript names them).
-    func schedules(forSession sessionID: String) -> [ScheduledJob] {
+    var visibleSchedules: [SessionSchedule] {
+        selectedHostScope == .local ? sessionSchedules.schedules : []
+    }
+
+    /// Every schedule bound to this Session, paused ones included.
+    func schedules(forSession sessionID: String) -> [SessionSchedule] {
         guard selectedHostScope == .local else { return [] }
-        return scheduledJobs.jobs.filter {
-            !$0.disabled && scheduledJobs.owners[$0.label] == sessionID
+        return sessionSchedules.schedules(forSession: sessionID)
+    }
+
+    func applySchedule(_ edit: SessionSchedulesModel.Edit, _ schedule: SessionSchedule) {
+        guard selectedHostScope == .local else { return }
+        if sessionSchedules.apply(edit, to: schedule.id, home: LaunchConfig.unpeelDir) {
+            announceStateChange("schedules")
         }
     }
 
-    /// Stop schedule from the tree: an explicit, confirmed, reversible
-    /// `launchctl disable` + `bootout` (the job file is kept).
-    func confirmStopSchedule(_ job: ScheduledJob) {
+    /// Remove is the one destructive schedule verb: confirm it.
+    func confirmRemoveSchedule(_ schedule: SessionSchedule) {
         let alert = NSAlert()
-        alert.messageText = "Stop \(job.displayName)?"
-        alert.informativeText = "\(job.schedule) — it won't run again until you turn it back on from the Activity list. Its job file is kept."
-        alert.addButton(withTitle: "Stop schedule")
+        alert.messageText = "Remove this schedule?"
+        alert.informativeText = "“\(schedule.title)” (\(schedule.timing.description)) won't be sent again. Pause keeps it for later instead."
+        alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        scheduledJobs.stop(job, projects: Array(displayProjectsByID.values))
+        applySchedule(.remove, schedule)
     }
 
     func toggleActivitySidebar() {
@@ -3004,7 +3009,7 @@ final class UnpeelStore: ObservableObject {
                 guard let self else { return }
                 Self.sharedOrderCache = nil
                 Self.sharedProjectOrderCache = nil
-                _ = change
+                if change == "schedules" { self.refreshSchedules() }
                 self.scheduleRescan(after: 0)
                 // The Host worker rescans on the same ping; wake this
                 // window's projection refresh too instead of waiting out
@@ -15637,10 +15642,7 @@ extension UnpeelStore {
             saveStartupPresentation(nodes: newNodes, summaries: snapshot.sessions)
             if !localHostProjectionReady {
                 localHostProjectionReady = true
-                // The launch-time scan ran before projects and Sessions
-                // existed, so it could link no job to a project or Session.
-                // Rescan now instead of waiting for the next minute.
-                refreshScheduledJobs()
+                refreshSchedules()
             }
             // Provider-created worktree discovery used to ride the disk
             // rescan, which a Host client no longer performs. Keep it alive

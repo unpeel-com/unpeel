@@ -57,6 +57,11 @@ unpeel — run and steer CLI agent sessions
   unpeel presets star|unstar|enable|disable <label|id>
   unpeel presets edit <label|id> [--label L] [--command C]
   unpeel presets reorder <label|id> <position>
+  unpeel schedules [list] [--session ID] [--json]
+  unpeel schedules add <id> <text…> --time HH:MM [--days mon,fri|weekdays]
+                   | --every MINUTES | --at \"YYYY-MM-DD HH:MM\" | --in MINUTES
+                                  type <text> into Session <id> on a schedule
+  unpeel schedules rm|pause|resume|run <schedule-id>
   unpeel link enroll <key>        activate Unpeel Link on this Host machine
   unpeel link status [--json]     show Link enrollment and entitlement state
   unpeel link deactivate          stop Link on this Host machine
@@ -1011,6 +1016,7 @@ pub fn run(args: &[String]) -> i32 {
             parsed.has("json"),
         )),
         "presets" => crate::state_cli::presets_cli(&args[1..]).map(|_| 0),
+        "schedules" | "schedule" => schedules_cli(&parsed),
         "workspaces" => {
             crate::workspaces::cli(&parsed.positional[1..], parsed.has("json")).map(|_| 0)
         }
@@ -1111,6 +1117,210 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
+
+// MARK: - `unpeel schedules`
+
+const SCHEDULES_USAGE: &str = "usage: unpeel schedules [list] [--session ID] [--json]
+       unpeel schedules add <session> <text…> --time HH:MM [--days mon,fri|weekdays]
+                        | --every MINUTES | --at \"YYYY-MM-DD HH:MM\" | --in MINUTES
+       unpeel schedules rm|pause|resume|run <schedule-id>";
+
+fn schedule_timing_spec(parsed: &Args) -> unpeel_core::schedules::TimingSpec {
+    unpeel_core::schedules::TimingSpec {
+        time: parsed.value("time"),
+        weekdays: parsed
+            .value("days")
+            .map(|days| days.split(',').map(|day| day.trim().to_string()).collect())
+            .unwrap_or_default(),
+        every_minutes: parsed.number("every").map(|value| value as u32),
+        at: parsed.value("at"),
+        in_minutes: parsed.number("in").map(|value| value as u32),
+    }
+}
+
+/// From inside a hosted Session, schedule edits are agent-class and take the
+/// MCP `sessions` schedule actions (ownership + write policy). From a terminal
+/// outside Unpeel the user edits `schedules.json` directly.
+fn schedules_cli(parsed: &Args) -> Result<i32, String> {
+    use unpeel_core::schedules;
+    let sub = parsed.positional.get(1).map(String::as_str).unwrap_or("list");
+    let inside = crate::mcp_cli::inside_session();
+    let schedule_id = || {
+        parsed
+            .positional
+            .get(2)
+            .cloned()
+            .ok_or_else(|| SCHEDULES_USAGE.to_string())
+    };
+    match sub {
+        "list" | "ls" => {
+            let session = match parsed.value("session") {
+                Some(reference) => Some(resolve(&reference)?.id),
+                None => None,
+            };
+            let file = schedules::load()?;
+            let listed: Vec<&schedules::Schedule> = file
+                .schedules
+                .iter()
+                .filter(|schedule| session.as_ref().is_none_or(|id| &schedule.session_id == id))
+                .collect();
+            if parsed.has("json") {
+                let json: Vec<serde_json::Value> =
+                    listed.iter().map(|s| schedules::summary_json(s)).collect();
+                println!("{}", serde_json::to_string_pretty(&json).unwrap_or_default());
+                return Ok(0);
+            }
+            if listed.is_empty() {
+                println!("No schedules.");
+                return Ok(0);
+            }
+            for schedule in listed {
+                let next = match (schedule.enabled, schedule.next_run_at_ms) {
+                    (true, Some(next)) => format!("next {}", schedules::format_local(next)),
+                    _ => "paused".to_string(),
+                };
+                let first_line = schedule.text.lines().next().unwrap_or_default();
+                println!(
+                    "{}  {:<16} session {}  {next}{}\n    {}",
+                    schedule.id,
+                    schedule.timing.describe(),
+                    &schedule.session_id[..schedule.session_id.len().min(8)],
+                    schedule
+                        .last_result
+                        .as_deref()
+                        .map(|result| format!("  (last: {result})"))
+                        .unwrap_or_default(),
+                    first_line,
+                );
+            }
+            Ok(0)
+        }
+        "add" | "new" => {
+            let reference = parsed
+                .positional
+                .get(2)
+                .ok_or_else(|| SCHEDULES_USAGE.to_string())?;
+            let text = parsed.positional[3..].join(" ");
+            let row = resolve(reference)?;
+            let spec = schedule_timing_spec(parsed);
+            if inside {
+                let mut arguments = serde_json::Map::new();
+                arguments.insert("session_id".into(), row.id.clone().into());
+                arguments.insert("text".into(), text.into());
+                if let Some(time) = spec.time {
+                    arguments.insert("time".into(), time.into());
+                }
+                if !spec.weekdays.is_empty() {
+                    arguments.insert("weekdays".into(), serde_json::json!(spec.weekdays));
+                }
+                if let Some(minutes) = spec.every_minutes {
+                    arguments.insert("every_minutes".into(), minutes.into());
+                }
+                if let Some(at) = spec.at {
+                    arguments.insert("at".into(), at.into());
+                }
+                if let Some(minutes) = spec.in_minutes {
+                    arguments.insert("in_minutes".into(), minutes.into());
+                }
+                return Ok(crate::mcp_cli::call("sessions", arguments, Some("schedule")));
+            }
+            let now = schedules::now_ms();
+            let timing = spec.resolve(now)?;
+            let created = schedules::edit(|file| {
+                schedules::insert(
+                    file,
+                    schedules::NewSchedule {
+                        session_id: row.id.clone(),
+                        text,
+                        timing,
+                        created_by: "user".into(),
+                    },
+                    now,
+                )
+            })?;
+            unpeel_core::state_bus::flush();
+            println!(
+                "Created {} ({}) for {}; next run {}",
+                created.id,
+                created.timing.describe(),
+                row.id,
+                created
+                    .next_run_at_ms
+                    .map(schedules::format_local)
+                    .unwrap_or_default()
+            );
+            Ok(0)
+        }
+        "rm" | "remove" | "delete" => {
+            let id = schedule_id()?;
+            if inside {
+                let mut arguments = serde_json::Map::new();
+                arguments.insert("schedule_id".into(), id.into());
+                return Ok(crate::mcp_cli::call("sessions", arguments, Some("unschedule")));
+            }
+            schedules::edit(|file| {
+                let before = file.schedules.len();
+                file.schedules.retain(|schedule| schedule.id != id);
+                if file.schedules.len() == before {
+                    return Err(format!("no schedule {id}"));
+                }
+                Ok(())
+            })?;
+            unpeel_core::state_bus::flush();
+            println!("Removed {id}");
+            Ok(0)
+        }
+        "pause" | "resume" | "run" => {
+            let id = schedule_id()?;
+            if inside {
+                if sub == "run" {
+                    return Err("run now is the user's: use the Unpeel app or a terminal outside Unpeel".into());
+                }
+                let mut arguments = serde_json::Map::new();
+                arguments.insert("schedule_id".into(), id.into());
+                arguments.insert("enabled".into(), (sub == "resume").into());
+                return Ok(crate::mcp_cli::call("sessions", arguments, Some("schedule")));
+            }
+            let now = schedules::now_ms();
+            schedules::edit(|file| {
+                let schedule = file
+                    .schedules
+                    .iter_mut()
+                    .find(|schedule| schedule.id == id)
+                    .ok_or_else(|| format!("no schedule {id}"))?;
+                match sub {
+                    "pause" => schedule.enabled = false,
+                    "resume" => {
+                        schedule.enabled = true;
+                        schedule.next_run_at_ms = schedule.timing.next_after(now);
+                    }
+                    _ => {
+                        // Due now: the worker delivers it on its next check.
+                        schedule.enabled = true;
+                        schedule.next_run_at_ms = Some(now);
+                    }
+                }
+                Ok(())
+            })?;
+            unpeel_core::state_bus::flush();
+            println!(
+                "{} {id}",
+                match sub {
+                    "pause" => "Paused",
+                    "resume" => "Resumed",
+                    _ => "Queued to run now (within 15 s, once the session is idle):",
+                }
+            );
+            Ok(0)
+        }
+        "help" | "--help" | "-h" => {
+            println!("{SCHEDULES_USAGE}");
+            Ok(0)
+        }
+        _ => Err(SCHEDULES_USAGE.into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1161,3 +1371,4 @@ mod tests {
         }
     }
 }
+

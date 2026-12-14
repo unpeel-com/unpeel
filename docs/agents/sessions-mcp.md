@@ -187,6 +187,40 @@ Registration per provider (all through the explicitly installed integration,
   the runtime-local aliases remain readable for configurations older builds
   wrote around a launch.
 
+## Session schedules (`sessions` schedule / schedules / unschedule)
+
+A schedule is bound to one Session: when it is due, the workspace worker
+types its text into that Session through the same terminal recipe as
+`send_text`, so the agent already there runs it as an ordinary turn
+(sidebar, transcript, busy/idle, notifications, Stop). It replaces agents
+writing OS scheduler jobs (launchd, cron) that ran invisible headless copies.
+
+- Storage: `<UNPEEL_HOME>/schedules.json` (`unpeel_core::schedules`), flock
+  `schedules.lock`, atomic writes, unknown keys kept; every write announces
+  `state_bus::Change::Schedules` (`"schedules"`). Timing kinds: `daily`
+  (local `HH:MM`, optional ISO weekdays), `interval` (≥ 5 min), `once`.
+- Runner: `unpeel-serve` `schedule_runner.rs`, every 15 s from the worker
+  tick. Due and idle → delivered. Busy/blocked/starting → retried for up to
+  an hour, then skipped. Stopped → skipped (never auto-resumed). Removed →
+  disabled at once. Missed by more than 12 h while the Host was off →
+  skipped; a shorter outage catches up once. Results land in
+  `last_result` (`delivered` / `skipped: …` / `failed: …`).
+- The `[scheduled message, id:…, <when>]` header is added only when the
+  Session has a detected agent runtime (`active_runtime_id`); a plain shell
+  gets just the text, which it would otherwise try to run as a command.
+- Policy: an agent may schedule its own Session without a prompt (a
+  delayed, user-visible reminder, not a self-write loop); another Session
+  follows the `send_text` write policy. Agents update/remove only schedules
+  that target their Session or that they created. Cooperative, like the rest
+  of the policy: hosted commands can edit the file directly.
+- Surfaces: MCP `sessions` actions `schedule` (create; `schedule_id` to
+  update text/timing/`enabled`), `schedules`, `unschedule`;
+  `unpeel schedules` (inside a Session it takes the MCP path); the Mac app
+  (Local scope) reads the file, shows a clock badge on the bound Session, a
+  per-schedule submenu, and Activity ▸ Scheduled, and makes the user's
+  pause/resume/send-now/remove edits under the same lock. No Host protocol
+  capability yet, so remote scope and the phone don't see schedules.
+
 ## Apps and skills removed
 
 Unpeel Apps (Markdown, Files, Diffs, Usage, and the App Kit) were removed from
