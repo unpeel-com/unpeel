@@ -157,7 +157,9 @@ pub(crate) fn run_integration_installer(tool: &str) -> Result<(), String> {
 /// Export Unpeel's generic session environment into a hosted PTY. This is
 /// the whole of what a launch adds on top of the user's login shell: the
 /// session identity hook scripts and the MCP server read, the Host binary,
-/// the installed-Apps bin, the workspace accent, and the hook port.
+/// the bundled `unpeel` CLI's directory (appended to PATH, so the built-in
+/// `unpeel files` / `unpeel changes` tools run on an app-only install), and
+/// the hook port.
 /// Provider-specific variables never appear here.
 pub fn configure_host_command(
     launch: &SessionHostLaunch,
@@ -199,6 +201,9 @@ pub fn configure_host_command(
             "export {HOST_BIN_ENV}={}",
             shared::shell_quote(&host_bin),
         ));
+        if let Some(dir) = bundled_cli_dir(std::path::Path::new(&host_bin)) {
+            shell_prelude.push(append_to_path_export(&dir));
+        }
     }
 
     if let Some(port) = launch.hook_port {
@@ -219,6 +224,26 @@ pub fn configure_host_command(
     }
 
     Ok(())
+}
+
+/// The directory holding the `unpeel` CLI that ships next to this Host's
+/// `unpeel-host` (the app bundle's `Contents/MacOS`, or a CLI install's bin
+/// directory), when there is one.
+fn bundled_cli_dir(host_bin: &std::path::Path) -> Option<String> {
+    let dir = host_bin.parent()?;
+    dir.join("unpeel")
+        .is_file()
+        .then(|| dir.to_string_lossy().to_string())
+}
+
+/// A login-shell line that APPENDS `dir` to PATH unless it is already there:
+/// a CLI the user installed elsewhere keeps winning, and the shell's own
+/// startup files have already run.
+fn append_to_path_export(dir: &str) -> String {
+    let quoted = shared::shell_quote(dir);
+    format!(
+        "case \":$PATH:\" in *:{quoted}:*) ;; *) export PATH=\"$PATH\":{quoted} ;; esac"
+    )
 }
 
 /// Evidence that the agent this Session launches can actually reach the
@@ -535,6 +560,34 @@ mod tests {
             "export UNPEEL_HOST_BIN={}",
             shared::shell_quote(&host_bin.to_string_lossy())
         )));
+    }
+
+    #[test]
+    fn the_bundled_cli_directory_is_appended_to_path_only_when_present() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let host = dir.path().join("unpeel-host");
+        std::fs::write(&host, "").expect("host");
+        assert_eq!(bundled_cli_dir(&host), None);
+        std::fs::write(dir.path().join("unpeel"), "").expect("cli");
+        let found = bundled_cli_dir(&host).expect("cli dir");
+        assert_eq!(found, dir.path().to_string_lossy());
+
+        let line = append_to_path_export("/Apps/Unpeel Dev.app/Contents/MacOS");
+        let shell = |path: &str| {
+            std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("{line}; printf %s \"$PATH\""))
+                .env("PATH", path)
+                .output()
+                .expect("sh")
+        };
+        let out = shell("/usr/bin:/bin");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "/usr/bin:/bin:/Apps/Unpeel Dev.app/Contents/MacOS"
+        );
+        let already = "/Apps/Unpeel Dev.app/Contents/MacOS:/usr/bin:/bin";
+        assert_eq!(String::from_utf8_lossy(&shell(already).stdout), already);
     }
 
     /// A launched agent command reaches the PTY untouched: no provider

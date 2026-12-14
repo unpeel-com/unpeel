@@ -7,6 +7,9 @@ members = [
     "unpeel-serve",
     "unpeel-cli",
     "unpeel-native-bridge",
+    "unpeel-tui-kit",
+    "unpeel-files",
+    "unpeel-changes",
 ]
 
 [workspace.package]

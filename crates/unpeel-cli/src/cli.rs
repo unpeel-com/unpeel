@@ -67,6 +67,8 @@ unpeel — run and steer CLI agent sessions
                                   add a folder (default: here) as a project
   unpeel projects [list | add <name> <path> | remove <name|path>]
   unpeel hosts prune [--json]    reap leftover hosts of filed sessions
+  unpeel files [PATH] [--ext EXT] browse a folder and preview files in the terminal
+  unpeel changes [PATH]           Git changes, diffs, and history in the terminal
   unpeel help
   unpeel --version
 ";
@@ -873,6 +875,14 @@ fn serve_service(action: &str, graphical: bool) -> Result<i32, String> {
 }
 
 /// Returns None when the arguments aren't a headless command (→ run the UI).
+type TerminalTool = fn(Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::error::Error>>;
+
+fn run_terminal_tool(name: &str, tool: TerminalTool, args: &[String]) -> Result<i32, String> {
+    tool(args.iter().map(std::ffi::OsString::from).collect())
+        .map(|()| 0)
+        .map_err(|error| format!("unpeel {name}: {error}"))
+}
+
 pub fn run(args: &[String]) -> i32 {
     let Some(command) = args.first().map(String::as_str) else {
         // Bare `unpeel` is never a blank screen: usage plus the one line
@@ -1019,6 +1029,9 @@ pub fn run(args: &[String]) -> i32 {
             _ => Err(HOSTS_USAGE.into()),
         },
         "projects" => projects(&args[1..]).map(|_| 0),
+        // Standalone terminal tools; neither touches Unpeel state.
+        "files" => run_terminal_tool("files", unpeel_files::run, &args[1..]),
+        "changes" => run_terminal_tool("changes", unpeel_changes::run, &args[1..]),
         "serve" => match args.get(1).map(String::as_str) {
             None => serve().map(|_| 0),
             Some(action @ ("install" | "uninstall" | "status"))

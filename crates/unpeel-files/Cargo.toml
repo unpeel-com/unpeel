@@ -1,0 +1,17 @@
+[package]
+name = "unpeel-files"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "`unpeel files`: a borderless terminal file explorer with an in-place preview"
+publish = false
+
+[dependencies]
+crossterm = "0.29"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+unpeel-tui-kit = { path = "../unpeel-tui-kit" }
+
+[dev-dependencies]
+tempfile = "3"

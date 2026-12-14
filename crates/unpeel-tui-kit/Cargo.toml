@@ -1,0 +1,19 @@
+[package]
+name = "unpeel-tui-kit"
+version.workspace = true
+# The tools use let-chains, which need the 2024 edition (stable since 1.88).
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Small Ratatui component kit shared by the `unpeel files` and `unpeel changes` terminal tools"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
