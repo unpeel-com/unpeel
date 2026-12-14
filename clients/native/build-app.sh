@@ -286,19 +286,19 @@ done
 # compiles it into Assets.car (the Tahoe "iconstack") plus a fallback
 # AppIcon.icns for macOS < 26. The solid fill matches the icon's dark base.
 # The art layer opts out of Liquid Glass (glass/specular/shadow/translucency
-# off) so the pixel monkey stays flat and crisp; the tile keeps its edge.
+# off) so the gradient stays true; the tile keeps its edge.
 
 step "preparing AppIcon.icon"
 SRC_PNG="$SWIFT_DIR/Sources/UnpeelNative/Resources/AppIcon.png"
 ICON_DIR="$(mktemp -d)/AppIcon.icon"
 mkdir -p "$ICON_DIR/Assets"
 cp "$SRC_PNG" "$ICON_DIR/Assets/AppIcon.png"
-# The icon art is transparent, so this fill is the visible background: the
-# main dark background (#1A1A1F, Theme.swift) for every build. Dev builds add
+# The tile shows through the cutout in the monkey face. Dev builds add
 # a small orange dot (DevIconDot.png, top right) as an extra layer so dist
 # and /Applications are tellable apart in the Dock at a glance.
-# UNPEEL_ICON_FILL overrides the fill.
-ICON_FILL="${UNPEEL_ICON_FILL:-srgb:0.102,0.102,0.122,1.0}"
+# An explicit fill overrides both appearances.
+LIGHT_FILL="${UNPEEL_ICON_FILL:-srgb:1,1,1,1}"
+DARK_FILL="${UNPEEL_ICON_FILL:-srgb:0.0353,0.0353,0.0471,1.0}"
 DEV_DOT_LAYER=""
 if [ "$UNPEEL_DEV_BUILD" = "1" ]; then
   cp "$NATIVE_DIR/DevIconDot.png" "$ICON_DIR/Assets/DevIconDot.png"
@@ -306,7 +306,10 @@ if [ "$UNPEEL_DEV_BUILD" = "1" ]; then
 fi
 cat > "$ICON_DIR/icon.json" <<JSON
 {
-  "fill" : { "solid" : "$ICON_FILL" },
+  "fill-specializations" : [
+    { "value" : { "solid" : "$LIGHT_FILL" } },
+    { "appearance" : "dark", "value" : { "solid" : "$DARK_FILL" } }
+  ],
   "groups" : [
     {
       "layers" : [ $DEV_DOT_LAYER{ "glass" : false, "image-name" : "AppIcon.png", "name" : "AppIcon" } ],

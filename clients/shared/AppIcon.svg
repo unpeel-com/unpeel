@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="fur" gradientUnits="userSpaceOnUse" x1="-54" y1="-13" x2="54" y2="29">
+      <stop stop-color="#18d9ad"/>
+      <stop offset=".37" stop-color="#23c4ec"/>
+      <stop offset=".7" stop-color="#5484ff"/>
+      <stop offset="1" stop-color="#a164f9"/>
+    </linearGradient>
+    <linearGradient id="shade" gradientUnits="userSpaceOnUse" x1="200" y1="0" x2="765" y2="1024">
+      <stop stop-color="#3696a2" stop-opacity=".09"/>
+      <stop offset=".46" stop-color="#355b99" stop-opacity=".11"/>
+      <stop offset="1" stop-color="#59489e" stop-opacity=".19"/>
+    </linearGradient>
+    <radialGradient id="mint" gradientUnits="userSpaceOnUse" cx="225" cy="423" r="425">
+      <stop stop-color="#09dcb7" stop-opacity="0.19"/>
+      <stop offset=".52" stop-color="#09dcb7" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#09dcb7" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sky" gradientUnits="userSpaceOnUse" cx="515" cy="274" r="405">
+      <stop stop-color="#179bff" stop-opacity="0.14"/>
+      <stop offset=".52" stop-color="#179bff" stop-opacity="0.035"/>
+      <stop offset="1" stop-color="#179bff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blue" gradientUnits="userSpaceOnUse" cx="434" cy="765" r="414">
+      <stop stop-color="#245cff" stop-opacity="0.17"/>
+      <stop offset=".52" stop-color="#245cff" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#245cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violet" gradientUnits="userSpaceOnUse" cx="800" cy="669" r="451">
+      <stop stop-color="#883aff" stop-opacity="0.20"/>
+      <stop offset=".52" stop-color="#883aff" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#883aff" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Keep the face cutout clear of the glow. -->
+    <path id="halo" fill-rule="evenodd" d="M0 0H1024V1024H0Z
+             M260 566a242 246 0 1 0 484 0a242 246 0 1 0 -484 0Z"/>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="-8" cy="-48" r="78">
+      <stop stop-color="#f5fff9" stop-opacity=".89"/>
+      <stop offset=".28" stop-color="#abfff2" stop-opacity=".60"/>
+      <stop offset=".6" stop-color="#9ceaff" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#bfb0ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bounce" gradientUnits="userSpaceOnUse" cx="35" cy="46" r="50">
+      <stop stop-color="#ffc9fa" stop-opacity=".87"/>
+      <stop offset=".53" stop-color="#d989ff" stop-opacity=".49"/>
+      <stop offset="1" stop-color="#ae63ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x2="0" y1="-47" y2="45">
+      <stop stop-color="white" stop-opacity=".9"/>
+      <stop offset=".48" stop-color="#defaff" stop-opacity=".22"/>
+      <stop offset=".75" stop-color="#eedfff" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#f4dfff" stop-opacity=".55"/>
+    </linearGradient>
+    <g id="scout" fill-rule="evenodd">
+      <path d="M-43 22C-43.41 20.53 -43.73 18.89 -43.96 17.12
+               C-55 17 -60 13 -60 4V0C-60 -8 -55 -10 -41.39 -9.93
+               C-36.79 -25.32 -26.6 -39.43 -9 -40Q-15 -48 -13 -49Q6 -51 20 -37
+               C30.97 -32.82 38.12 -22.1 41.45 -9.95
+               C55 -10 60 -8 60 0V4C60 13 55 17 42.69 16.61
+               C42.27 18.84 41.71 20.98 41 23Q32 47 0 47Q-30 47 -43 22Z
+               M0 -10C-23 -36 -43 -2 -24 14C-40 41 40 41 24 14C43 -2 23 -36 0 -10Z"/>
+      <rect x="-17" y="-4" width="8" height="14" rx="4"/>
+      <rect x="9" y="-4" width="8" height="14" rx="4"/>
+    </g>
+  </defs>
+  <use xlink:href="#halo" fill="url(#shade)"/>
+  <use xlink:href="#halo" fill="url(#mint)"/>
+  <use xlink:href="#halo" fill="url(#sky)"/>
+  <use xlink:href="#halo" fill="url(#blue)"/>
+  <use xlink:href="#halo" fill="url(#violet)"/>
+  <g transform="scale(8) translate(64 67) rotate(13) scale(.89)">
+    <use xlink:href="#scout" fill="url(#fur)" stroke="url(#rim)" stroke-width="0.95" stroke-linejoin="round"/>
+    <use xlink:href="#scout" fill="url(#light)"/>
+    <use xlink:href="#scout" fill="url(#bounce)"/>
+  </g>
+</svg>

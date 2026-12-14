@@ -14,6 +14,7 @@
 
 import AppKit
 import SwiftUI
+import UnpeelShared
 
 struct SidebarActivityPanel: View {
     @ObservedObject var store: UnpeelStore
@@ -208,9 +209,10 @@ struct SidebarActivityPanel: View {
             activity.blockers.forEach { add(.activity($0, .blocked)) }
             activity.jobs.forEach { add(.activity($0, .working)) }
         }
-        if !activity.finished.isEmpty {
+        let unread = activity.finished.filter { Self.isAgent($0.session.command) }
+        if !unread.isEmpty {
             add(.header("Unread"))
-            activity.finished.forEach { add(.activity($0, .unread)) }
+            unread.forEach { add(.activity($0, .unread)) }
         }
         if recentLoading {
             add(.header("Recent"))
@@ -249,7 +251,11 @@ struct SidebarActivityPanel: View {
         )
         var result: [ActivityLogEntry] = []
         for entry in store.activityLogEntries.reversed()
-        where seen.insert(entry.sessionID).inserted {
+        where seen.insert(entry.sessionID).inserted
+            && Self.isAgent(
+                store.displaySessionsByID[entry.sessionID]?.presentationCommand
+                    ?? entry.command
+            ) {
             result.append(entry)
             if result.count == Self.recentLimit { break }
         }
@@ -257,6 +263,13 @@ struct SidebarActivityPanel: View {
     }
 
     private static let recentLimit = 50
+
+    /// Unread and Recent list agents only: a plain terminal (shell, server,
+    /// build) or an App finishing is not something to come back to here.
+    /// The presentation command also counts an agent typed into a shell.
+    private static func isAgent(_ command: String) -> Bool {
+        UnpeelRuntimeCatalog.runtime(command: command)?.kind == .agent
+    }
 
 
     /// On first, then paused; each group soonest first.
@@ -379,6 +392,7 @@ struct SidebarActivityPanel: View {
             command: entry.command,
             alive: session != nil,
             scheduled: !schedules.isEmpty,
+            selected: store.selectedSessionID == entry.sessionID,
             // One schedule: pause it from here. Several: the Scheduled
             // section below lists each with its own Stop.
             onStopSchedule: schedules.count == 1
@@ -400,8 +414,13 @@ struct SidebarActivityPanel: View {
             alertBody: item.session.alertBody,
             unread: kind == .unread,
             working: kind == .working,
-            blocked: kind == .blocked
+            blocked: kind == .blocked,
+            selected: store.selectedSessionID == item.session.sessionID
         ) {
+            // Opening an Unread row is a deliberate read: take the receipt
+            // now rather than waiting on observation, so the row slides to
+            // Recent as soon as the Host republishes it.
+            if kind == .unread { store.markActivityItemsRead([item]) }
             // Stay in Activity mode: open the session in the content
             // pane; the toggle returns to the tree when the user wants.
             store.revealGlobalActivitySession(
@@ -495,6 +514,8 @@ private struct SidebarRecentRow: View {
     var leading: AnyView? = nil
     /// Has active scheduled work: a clock badge on the logo.
     var scheduled = false
+    /// The open Session: muted background.
+    var selected = false
     /// Trailing stop button that turns the schedule off (confirmed).
     var onStopSchedule: (() -> Void)? = nil
     let onSelect: () -> Void
@@ -550,7 +571,8 @@ private struct SidebarRecentRow: View {
             .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(hovering && alive ? Theme.hoverRow : .clear)
+                    .fill(selected ? Theme.hoverRow
+                          : hovering && alive ? Theme.hoverRow.opacity(0.6) : .clear)
             )
         }
         .buttonStyle(.plain)
