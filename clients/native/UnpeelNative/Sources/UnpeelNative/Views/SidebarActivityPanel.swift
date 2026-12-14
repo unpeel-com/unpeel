@@ -404,6 +404,10 @@ struct SidebarActivityPanel: View {
             blocked: kind == .blocked,
             selected: store.selectedSessionID == item.session.sessionID
         ) {
+            // Opening an Unread row is a deliberate read: take the receipt
+            // now rather than waiting on observation, so the row slides to
+            // Recent as soon as the Host republishes it.
+            if kind == .unread { store.markActivityItemsRead([item]) }
             // Stay in Activity mode: open the session in the content
             // pane; the toggle returns to the tree when the user wants.
             store.revealGlobalActivitySession(
