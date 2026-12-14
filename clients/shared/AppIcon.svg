@@ -11,25 +11,25 @@
       <stop offset=".46" stop-color="#355b99" stop-opacity=".11"/>
       <stop offset="1" stop-color="#59489e" stop-opacity=".19"/>
     </linearGradient>
-    <radialGradient id="mint" gradientUnits="userSpaceOnUse" cx="255" cy="522" r="580">
-      <stop stop-color="#09dcb7" stop-opacity="0.19"/>
-      <stop offset=".52" stop-color="#09dcb7" stop-opacity="0.05"/>
+    <radialGradient id="mint" gradientUnits="userSpaceOnUse" cx="230" cy="505" r="466">
+      <stop stop-color="#09dcb7" stop-opacity="0.3"/>
+      <stop offset=".52" stop-color="#09dcb7" stop-opacity="0.09"/>
       <stop offset="1" stop-color="#09dcb7" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="sky" gradientUnits="userSpaceOnUse" cx="710" cy="320" r="520">
-      <stop stop-color="#179bff" stop-opacity="0.14"/>
-      <stop offset=".52" stop-color="#179bff" stop-opacity="0.035"/>
+    <radialGradient id="sky" gradientUnits="userSpaceOnUse" cx="536" cy="333" r="454">
+      <stop stop-color="#179bff" stop-opacity="0.29"/>
+      <stop offset=".52" stop-color="#179bff" stop-opacity="0.08"/>
       <stop offset="1" stop-color="#179bff" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="blue" gradientUnits="userSpaceOnUse" cx="570" cy="985" r="540">
-      <stop stop-color="#245cff" stop-opacity="0.17"/>
-      <stop offset=".52" stop-color="#245cff" stop-opacity="0.05"/>
+    <radialGradient id="blue" gradientUnits="userSpaceOnUse" cx="145" cy="950" r="417">
+      <stop stop-color="#245cff" stop-opacity="0.3"/>
+      <stop offset=".52" stop-color="#245cff" stop-opacity="0.08"/>
       <stop offset="1" stop-color="#245cff" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="violet" gradientUnits="userSpaceOnUse" cx="994" cy="804" r="520">
-      <stop stop-color="#883aff" stop-opacity="0.20"/>
-      <stop offset=".52" stop-color="#883aff" stop-opacity="0.06"/>
-      <stop offset="1" stop-color="#883aff" stop-opacity="0"/>
+    <radialGradient id="violet" gradientUnits="userSpaceOnUse" cx="898" cy="212" r="480">
+      <stop stop-color="#8856ff" stop-opacity="0.32"/>
+      <stop offset=".52" stop-color="#8856ff" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#8856ff" stop-opacity="0"/>
     </radialGradient>
     <!-- Keep the face cutout clear of the glow. -->
     <path id="halo" fill-rule="evenodd" d="M0 0H1024V1024H0Z
