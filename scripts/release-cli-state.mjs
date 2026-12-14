@@ -15,7 +15,7 @@ const CLI_TARGETS = ['macos-universal', 'linux-x86_64', 'linux-aarch64']
 // Every CLI archive ships these three binaries, in this order, plus the
 // license payloads and BUILD_PROVENANCE.json, plus the `protocol/` directory
 // (every `protocol/*` contract file: capability ledger, conformance fixtures,
-// relay KAT vectors, app registry). The clients that pin a server release
+// relay KAT vectors). The clients that pin a server release
 // (the Apple repo's conformance tests, humans) read `protocol/` from the
 // archive; `install.sh` ignores it.
 export const CLI_BINARIES = Object.freeze(['unpeel', 'unpeel-host', 'unpeel-attach'])

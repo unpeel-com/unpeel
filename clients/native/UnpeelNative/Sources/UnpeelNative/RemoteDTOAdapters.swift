@@ -167,17 +167,8 @@ extension SessionEntry {
             // sheet offers exactly what the desktop context menu offers.
             capabilities: ProviderCapabilities.remote(session: self),
             // Brand/spinner tint from the Mac's single color table, so a new
-            // CLI's color reaches phones without a phone update. An installed
-            // Unpeel App's Host-resolved tint wins the same way it does
-            // locally.
-            spinnerColorHex: (isLive ? activeApp?.spinnerTintColorHex : nil)
-                ?? Theme.toolSpinnerColorHex(forCommand: presentationCommand),
-            // Installed-App identity as data: id/name/tint resolved on this
-            // Host; Controllers cannot know third-party Apps from a compiled
-            // catalog.
-            activeAppID: isLive ? activeApp?.id : nil,
-            activeAppName: isLive ? activeApp?.name : nil,
-            activeAppTintHex: isLive ? activeApp?.tintColorHex : nil,
+            // CLI's color reaches phones without a phone update.
+            spinnerColorHex: Theme.toolSpinnerColorHex(forCommand: presentationCommand),
             latestAlertBody: latestAlertBody,
             latestAlertAtUnixMs: latestAlertAtUnixMs
         )

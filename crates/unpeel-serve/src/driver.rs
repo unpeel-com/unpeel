@@ -672,17 +672,20 @@ impl HostRuntime {
         let started_at_unix_ms = now_ms();
         unpeel_core::relay_uplink::ensure_host_id()?;
         seed_blank_home();
+        // Plugins and Apps were retired: fold an older build's generated
+        // agent defaults, plugin order, and on/off switches into the saved
+        // command list once, so what the user saw is what they keep.
+        if let Err(error) = unpeel_core::agent_presets::migrate_workspace() {
+            crate::tracelog::trace("serve", &format!("commands migration skipped: {error}"));
+        }
 
         let platform_adapters = Arc::new(PlatformAdapterHub::default());
         let overlay = crate::overlay::SharedNativeOverlay::new(crate::overlay::load());
         let approvals = Arc::new(ApprovalHub::default());
         let pairing = Arc::new(PairingWindow::default());
         let presence = Arc::new(crate::presence::PresenceHub::new(&home));
-        let HookListener { port, events } = crate::hook_listener::start_with_platform(
-            Arc::clone(&approvals),
-            overlay.clone(),
-            Arc::clone(&platform_adapters),
-        )?;
+        let HookListener { port, events } =
+            crate::hook_listener::start(Arc::clone(&approvals))?;
         unpeel_core::session_ops::set_own_listener_port(port);
         let computer = ComputerAdapter::default();
         let (local_control_tx, local_controls) = mpsc::channel();
@@ -839,13 +842,6 @@ impl HostRuntime {
         while let Ok(message) = self.hook_events.try_recv() {
             if message.is_state_change() {
                 self.request_overlay_refresh(self.platform_adapter_generation);
-                dirty = true;
-                continue;
-            }
-            if let Some(alert) = message.app_alert {
-                if !self.native_app_owns_controllers() {
-                    self.record_alert(&message.session_id, alert.body, message.received_at);
-                }
                 dirty = true;
                 continue;
             }
@@ -1768,40 +1764,6 @@ impl HostRuntime {
                 });
                 self.status_dirty = true;
             }
-        }
-    }
-
-    fn record_alert(&mut self, session_id: &str, body: String, at: SystemTime) {
-        let Some(row) = self
-            .model
-            .rows
-            .iter()
-            .find(|row| row.id == session_id)
-            .cloned()
-        else {
-            return;
-        };
-        let at = at
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        self.append_activity(
-            &row,
-            unpeel_core::activity_log::ActivityLogKind::Alert,
-            at,
-            Some(body.clone()),
-        );
-        if self.deliver_notification(
-            &row,
-            crate::notifications::NotificationKind::Alert,
-            Some(&body),
-            false,
-            at,
-        ) {
-            let _ = unpeel_core::session_ops::mark_read(session_id);
-            self.unread_ids.remove(session_id);
-        } else {
-            self.unread_ids.insert(session_id.to_string());
         }
     }
 

@@ -119,11 +119,9 @@ test('revision recovery uploads every immutable object before aliases and manife
       ...immutable,
       ...mutable,
       'beta/cli/latest.json',
-      // Published per channel after the manifest: the Worker serves these
+      // Published per channel after the manifest: the Worker serves it
       // from R2 and only falls back to its bundled copy when absent.
-      'beta/cli/install.sh',
-      'beta/cli/install-app.sh',
-      'beta/protocol/app-registry.json'
+      'beta/cli/install.sh'
     ])
 
     const publishDir = resolve(

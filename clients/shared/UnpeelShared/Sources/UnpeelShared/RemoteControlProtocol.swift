@@ -13,12 +13,13 @@ public enum RemoteControlProtocol {
     public static let sessionRuntimeRestartCapability = "session.runtime.restart"
     public static let sessionRuntimeResumeCapability = "session.runtime.resume"
     /// Replace a Session's host in place, keeping its id (Reload Terminal
-    /// for a live Session, Restart App for an App pane). Additive, 2026-09-07.
+    /// for a live Session). Additive, 2026-09-07.
     public static let sessionReloadCapability = "session.reload"
     public static let presetsSetCapability = "settings.presets.set"
-    public static let pluginsOrderCapability = "settings.plugins.order"
-    public static let pluginsSetCapability = "settings.plugins.set"
-    public static let pluginUpdatesCapability = "settings.plugins.updates.read"
+    /// `settings.presets.set` accepts `enabled` (turn one command on/off).
+    /// Older Hosts ignore the field, so Controllers offer the switch only
+    /// when this id is advertised.
+    public static let presetsEnabledCapability = "settings.presets.enabled"
     public static let workspaceSettingsSetCapability = "settings.workspace.set"
     /// The Host terminates TLS on its `/mobile` port with the same
     /// self-signed certificate the `unpeel-host __remote__` WSS server pins
@@ -30,12 +31,10 @@ public enum RemoteControlProtocol {
     /// First server release that serves TLS on the `/mobile` port.
     public static let mobileTLSMinimumServerVersion = "0.5.3"
     public static let openersSetCapability = "settings.openers.set"
-    public static let appsInstallCapability = "apps.install"
     /// Install one runtime's Unpeel integration (hooks + MCP registration)
     /// on the Host; bootstrap's `availableAgents` rows say whether one exists
     /// and whether it is installed.
     public static let integrationsInstallCapability = "integrations.install"
-    public static let appsOpenCapability = "apps.open"
 }
 
 /// Additive Host-level capability contract carried by bootstrap.
@@ -514,7 +513,6 @@ public struct RemoteProjectSummary: Codable, Equatable, Identifiable, Sendable {
 
 public struct RemotePresetSummary: Codable, Equatable, Identifiable, Sendable {
     public let id: String
-    public let pluginID: String?
     public let projectID: String?
     public let label: String
     public let command: String
@@ -535,11 +533,9 @@ public struct RemotePresetSummary: Codable, Equatable, Identifiable, Sendable {
         quickLaunch: Bool = false,
         isDefault: Bool = false,
         tintColorHex: Int? = nil,
-        projectID: String? = nil,
-        pluginID: String? = nil
+        projectID: String? = nil
     ) {
         self.id = id
-        self.pluginID = pluginID
         self.projectID = projectID
         self.label = label
         self.command = command
@@ -686,14 +682,6 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
     /// per-tool brand color (plain shells) ⇒ the phone falls back to its own
     /// legacy table / neutral tint.
     public let spinnerColorHex: Int?
-    /// Installed Unpeel App identity, resolved by the Host against ITS
-    /// installed manifests — a Controller has no compiled catalog entry for a
-    /// third-party App, so id/name/tint arrive as data. Absent on older
-    /// Hosts and on non-App sessions. Field names match the Rust Hosts'
-    /// summaries (one protocol for every Host kind).
-    public let activeAppID: String?
-    public let activeAppName: String?
-    public let activeAppTintHex: Int?
     /// Identity of the Session's CURRENT host (the hosted child's kernel
     /// start time): changes on every host replacement, including a same-id
     /// `session.reload`. Absent on Hosts older than 2026-09-07.
@@ -742,9 +730,6 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         terminalBackgroundHex: Int? = nil,
         capabilities: RemoteSessionCapabilities? = nil,
         spinnerColorHex: Int? = nil,
-        activeAppID: String? = nil,
-        activeAppName: String? = nil,
-        activeAppTintHex: Int? = nil,
         hostStartedAtUnixMs: Int64? = nil,
         phoneFitColumns: Int? = nil,
         phoneFitRows: Int? = nil,
@@ -778,9 +763,6 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         self.terminalBackgroundHex = terminalBackgroundHex
         self.capabilities = capabilities
         self.spinnerColorHex = spinnerColorHex
-        self.activeAppID = activeAppID
-        self.activeAppName = activeAppName
-        self.activeAppTintHex = activeAppTintHex
         self.hostStartedAtUnixMs = hostStartedAtUnixMs
         self.phoneFitColumns = phoneFitColumns
         self.phoneFitRows = phoneFitRows
@@ -800,7 +782,6 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         case unread, pinned, worktreePath, worktreeBranch, parentSessionID, lastOutputPreview
         case notifyWhenDone, terminalBackgroundHex, capabilities
         case spinnerColorHex
-        case activeAppID, activeAppName, activeAppTintHex
         case hostStartedAtUnixMs
         case phoneFitColumns, phoneFitRows, phoneFitSinceUnixMs
         case latestAlertBody, latestAlertAtUnixMs
@@ -837,9 +818,6 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         terminalBackgroundHex = try c.decodeIfPresent(Int.self, forKey: .terminalBackgroundHex)
         capabilities = try c.decodeIfPresent(RemoteSessionCapabilities.self, forKey: .capabilities)
         spinnerColorHex = try c.decodeIfPresent(Int.self, forKey: .spinnerColorHex)
-        activeAppID = try c.decodeIfPresent(String.self, forKey: .activeAppID)
-        activeAppName = try c.decodeIfPresent(String.self, forKey: .activeAppName)
-        activeAppTintHex = try c.decodeIfPresent(Int.self, forKey: .activeAppTintHex)
         hostStartedAtUnixMs = try c.decodeIfPresent(Int64.self, forKey: .hostStartedAtUnixMs)
         phoneFitColumns = try c.decodeIfPresent(Int.self, forKey: .phoneFitColumns)
         phoneFitRows = try c.decodeIfPresent(Int.self, forKey: .phoneFitRows)
@@ -1071,198 +1049,6 @@ public struct RemotePaneGroupSummary: Codable, Equatable, Identifiable, Sendable
     }
 }
 
-/// One official App advertised by the Host. The complete catalog is present
-/// before installation, so Controllers do not duplicate App names, commands,
-/// tints, or media-type declarations.
-public struct RemoteAppSummary: Codable, Equatable, Identifiable, Sendable {
-    public let id: String
-    public let name: String
-    public let description: String
-    public let tint: String?
-    /// Registry-authored monochrome SVG mark, rendered as a template like a
-    /// runtime icon. Absent on Hosts older than 2026-09-06 and for Apps
-    /// that ship none; clients fall back to the generic App mark.
-    public let iconSvg: String?
-    /// The registry's version for this App, the Host's installed copy's
-    /// version, and whether they differ. Absent on Hosts older than
-    /// 2026-09-07 (decode to nil / false).
-    public let version: String?
-    public let installedVersion: String?
-    public let updateAvailable: Bool
-    public let installCommand: String?
-    public let command: String
-    public let mediaTypes: [String]
-    public let fileExtensions: [String: String]
-    public let resourceKinds: [String]
-    public let defaultFor: [String]
-    public let installed: Bool
-
-    public init(
-        id: String,
-        name: String,
-        description: String = "",
-        tint: String? = nil,
-        iconSvg: String? = nil,
-        version: String? = nil,
-        installedVersion: String? = nil,
-        updateAvailable: Bool = false,
-        command: String,
-        mediaTypes: [String] = [],
-        fileExtensions: [String: String] = [:],
-        resourceKinds: [String] = [],
-        defaultFor: [String] = [],
-        installed: Bool = false,
-        installCommand: String? = nil
-    ) {
-        self.id = id
-        self.installCommand = installCommand
-        self.name = name
-        self.description = description
-        self.tint = tint
-        self.iconSvg = iconSvg
-        self.version = version
-        self.installedVersion = installedVersion
-        self.updateAvailable = updateAvailable
-        self.command = command
-        self.mediaTypes = mediaTypes
-        self.fileExtensions = fileExtensions
-        self.resourceKinds = resourceKinds
-        self.defaultFor = defaultFor
-        self.installed = installed
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, name, description, tint, iconSvg, version, installedVersion, updateAvailable
-        case installCommand, command, mediaTypes, fileExtensions, resourceKinds, defaultFor, installed
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        installCommand = try container.decodeIfPresent(String.self, forKey: .installCommand)
-        id = try container.decode(String.self, forKey: .id)
-        name = try container.decode(String.self, forKey: .name)
-        description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
-        tint = try container.decodeIfPresent(String.self, forKey: .tint)
-        iconSvg = try container.decodeIfPresent(String.self, forKey: .iconSvg)
-        version = try container.decodeIfPresent(String.self, forKey: .version)
-        installedVersion = try container.decodeIfPresent(String.self, forKey: .installedVersion)
-        updateAvailable = try container.decodeIfPresent(Bool.self, forKey: .updateAvailable) ?? false
-        command = try container.decode(String.self, forKey: .command)
-        mediaTypes = try container.decodeIfPresent([String].self, forKey: .mediaTypes) ?? []
-        fileExtensions = try container.decodeIfPresent(
-            [String: String].self,
-            forKey: .fileExtensions
-        ) ?? [:]
-        resourceKinds = try container.decodeIfPresent([String].self, forKey: .resourceKinds) ?? []
-        defaultFor = try container.decodeIfPresent([String].self, forKey: .defaultFor) ?? []
-        installed = try container.decodeIfPresent(Bool.self, forKey: .installed) ?? false
-    }
-
-    public func handles(selector: String) -> Bool {
-        if let mediaType = selector.removingPrefix("file:") {
-            return mediaTypes.contains { $0.caseInsensitiveCompare(mediaType) == .orderedSame }
-        }
-        if let kind = selector.removingPrefix("resource:") {
-            return resourceKinds.contains { $0.caseInsensitiveCompare(kind) == .orderedSame }
-        }
-        return false
-    }
-
-    public static func mediaType(forPath path: String, in apps: [RemoteAppSummary]) -> String? {
-        let fileExtension = URL(fileURLWithPath: path).pathExtension.lowercased()
-        guard !fileExtension.isEmpty else { return nil }
-        return apps.lazy.compactMap { $0.fileExtensions[fileExtension] }.first
-    }
-}
-
-private extension String {
-    func removingPrefix(_ prefix: String) -> String? {
-        guard hasPrefix(prefix) else { return nil }
-        let suffix = dropFirst(prefix.count)
-        return suffix.isEmpty ? nil : String(suffix)
-    }
-}
-
-/// Host-owned semantic App companions and their caller-relative reveal
-/// intents. The nested coding keys match the existing app-state envelope so
-/// a native Controller reconciles the same shape from disk and bootstrap.
-public struct RemoteAppPresentationsFile: Codable, Equatable, Sendable {
-    public struct Instance: Codable, Equatable, Sendable {
-        public let id: String
-        public let appID: String
-        public let companionSessionID: String
-
-        enum CodingKeys: String, CodingKey {
-            case id
-            case appID = "app_id"
-            case companionSessionID = "companion_session_id"
-        }
-
-        public init(id: String, appID: String, companionSessionID: String) {
-            self.id = id
-            self.appID = appID
-            self.companionSessionID = companionSessionID
-        }
-    }
-
-    public struct Presentation: Codable, Equatable, Sendable {
-        public let id: String
-        public let callerSessionID: String
-        public let instanceID: String
-        public let target: String
-        public let revealRevision: UInt64
-
-        enum CodingKeys: String, CodingKey {
-            case id
-            case callerSessionID = "caller_session_id"
-            case instanceID = "instance_id"
-            case target
-            case revealRevision = "reveal_revision"
-        }
-
-        public init(
-            id: String,
-            callerSessionID: String,
-            instanceID: String,
-            target: String,
-            revealRevision: UInt64
-        ) {
-            self.id = id
-            self.callerSessionID = callerSessionID
-            self.instanceID = instanceID
-            self.target = target
-            self.revealRevision = revealRevision
-        }
-    }
-
-    public let version: Int
-    public let instances: [Instance]
-    public let presentations: [Presentation]
-
-    public init(
-        version: Int,
-        instances: [Instance],
-        presentations: [Presentation]
-    ) {
-        self.version = version
-        self.instances = instances
-        self.presentations = presentations
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        version = (try? container.decode(Int.self, forKey: .version)) ?? 0
-        instances = (try? container.decode([Instance].self, forKey: .instances)) ?? []
-        presentations = (try? container.decode(
-            [Presentation].self, forKey: .presentations
-        )) ?? []
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case version, instances, presentations
-    }
-}
-
 public struct RemoteBootstrapSnapshot: Codable, Equatable, Sendable {
     public let protocolVersion: Int
     /// Versioned Host operation set. Optional so bootstrap remains decodable
@@ -1277,15 +1063,8 @@ public struct RemoteBootstrapSnapshot: Codable, Equatable, Sendable {
     /// Controller can show them before editing through
     /// `settings.workspace.set`. Absent on older Hosts.
     public let workspaceSettings: RemoteWorkspaceSettings?
-    /// Additive (minor 15): complete official catalog, including missing Apps.
-    public let availableApps: [RemoteAppSummary]?
-    /// Additive (minor 15): live installed subset.
-    public let installedApps: [RemoteAppSummary]?
-    /// Additive (minor 15): typed resource selector -> App/editor/system.
+    /// Additive (minor 15): typed resource selector -> editor/system.
     public let openers: [String: String]?
-    /// Additive (minor 15): the same semantic App/pane envelope native reads
-    /// locally, now available to scoped and remote Controllers too.
-    public let appPresentations: RemoteAppPresentationsFile?
     public let sessions: [RemoteSessionSummary]
     /// Sidebar-only pane membership published by the Controller serving this
     /// snapshot. Optional for backward compatibility; nil means render every
@@ -1373,10 +1152,7 @@ public struct RemoteBootstrapSnapshot: Codable, Equatable, Sendable {
         projects: [RemoteProjectSummary],
         presets: [RemotePresetSummary],
         workspaceSettings: RemoteWorkspaceSettings? = nil,
-        availableApps: [RemoteAppSummary]? = nil,
-        installedApps: [RemoteAppSummary]? = nil,
         openers: [String: String]? = nil,
-        appPresentations: RemoteAppPresentationsFile? = nil,
         sessions: [RemoteSessionSummary],
         capturedAtUnixMs: Int64,
         paneGroups: [RemotePaneGroupSummary]? = nil,
@@ -1402,10 +1178,7 @@ public struct RemoteBootstrapSnapshot: Codable, Equatable, Sendable {
         self.projects = projects
         self.presets = presets
         self.workspaceSettings = workspaceSettings
-        self.availableApps = availableApps
-        self.installedApps = installedApps
         self.openers = openers
-        self.appPresentations = appPresentations
         self.sessions = sessions
         self.paneGroups = paneGroups
         self.capturedAtUnixMs = capturedAtUnixMs
@@ -2156,6 +1929,11 @@ public struct RemotePresetPatch: Codable, Equatable, Sendable {
     public let command: String?
     public let label: String?
     public let quickLaunch: Bool?
+    /// Turn one existing command on/off (`settings.presets.enabled`). Needs
+    /// `presetID`; never combined with `removed`.
+    public let enabled: Bool?
+    /// Position among ALL global commands in the advertised list (disabled
+    /// rows included).
     public let sortOrder: Int?
     public let removed: Bool?
 
@@ -2164,6 +1942,7 @@ public struct RemotePresetPatch: Codable, Equatable, Sendable {
         command: String? = nil,
         label: String? = nil,
         quickLaunch: Bool? = nil,
+        enabled: Bool? = nil,
         sortOrder: Int? = nil,
         removed: Bool? = nil
     ) {
@@ -2171,6 +1950,7 @@ public struct RemotePresetPatch: Codable, Equatable, Sendable {
         self.command = command
         self.label = label
         self.quickLaunch = quickLaunch
+        self.enabled = enabled
         self.sortOrder = sortOrder
         self.removed = removed
     }
@@ -2385,19 +2165,6 @@ public struct RemoteExperimentalSettings: Codable, Equatable, Sendable {
 }
 
 /// The selected Host's agent inventory; no Controller-side PATH guesses.
-public struct RemotePluginUpdate: Codable, Equatable, Identifiable, Sendable {
-    public let id: String
-    public let state: String
-    public let installedVersion: String?
-    public let latestVersion: String?
-    public let updateAvailable: Bool
-}
-
-public struct RemotePluginUpdates: Codable, Equatable, Sendable {
-    public let checking: Bool
-    public let items: [RemotePluginUpdate]
-}
-
 public struct RemoteAgentSummary: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
@@ -2440,19 +2207,7 @@ public struct RemoteAgentSummary: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-public struct RemotePluginActivationPatch: Codable, Equatable, Sendable {
-    public let id: String
-    public let active: Bool
-
-    public init(id: String, active: Bool) {
-        self.id = id
-        self.active = active
-    }
-}
-
 public struct RemoteWorkspaceSettingsPatch: Codable, Equatable, Sendable {
-    public let pluginOrder: [String]?
-    public let pluginActivation: RemotePluginActivationPatch?
     public let transcriptSettings: RemoteTranscriptSettingsUpdate?
     public let appearanceSettings: RemoteAppearanceSettingsUpdate?
     public let notificationSettings: RemoteNotificationSettingsUpdate?
@@ -2465,8 +2220,6 @@ public struct RemoteWorkspaceSettingsPatch: Codable, Equatable, Sendable {
     public let mcpAutoAddBrowserScreenshots: Bool?
 
     public init(
-        pluginOrder: [String]? = nil,
-        pluginActivation: RemotePluginActivationPatch? = nil,
         transcriptSettings: RemoteTranscriptSettingsUpdate? = nil,
         appearanceSettings: RemoteAppearanceSettingsUpdate? = nil,
         notificationSettings: RemoteNotificationSettingsUpdate? = nil,
@@ -2478,8 +2231,6 @@ public struct RemoteWorkspaceSettingsPatch: Codable, Equatable, Sendable {
         mcpWorktreeAccess: Bool? = nil,
         mcpAutoAddBrowserScreenshots: Bool? = nil
     ) {
-        self.pluginOrder = pluginOrder
-        self.pluginActivation = pluginActivation
         self.transcriptSettings = transcriptSettings
         self.appearanceSettings = appearanceSettings
         self.notificationSettings = notificationSettings
@@ -2493,8 +2244,7 @@ public struct RemoteWorkspaceSettingsPatch: Codable, Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        pluginOrder == nil && pluginActivation == nil
-            && transcriptSettings == nil
+        transcriptSettings == nil
             && appearanceSettings == nil
             && notificationSettings == nil
             && experimentalSettings == nil
@@ -2509,8 +2259,6 @@ public struct RemoteWorkspaceSettingsPatch: Codable, Equatable, Sendable {
 /// on bootstrap (absent on pre-minor-10 Hosts; nested groups may be absent on
 /// older minor versions).
 public struct RemoteWorkspaceSettings: Codable, Equatable, Sendable {
-    public let pluginOrder: [String]?
-    public let pluginActivation: [String: Bool]?
     public let availableAgents: [RemoteAgentSummary]?
     /// The Host's MCP shim path, the one command every provider config points at.
     public let mcpShimPath: String?
@@ -2529,8 +2277,6 @@ public struct RemoteWorkspaceSettings: Codable, Equatable, Sendable {
     public let mcpAutoAddBrowserScreenshots: Bool
 
     public init(
-        pluginOrder: [String]? = nil,
-        pluginActivation: [String: Bool]? = nil,
         availableAgents: [RemoteAgentSummary]? = nil,
         mcpShimPath: String? = nil,
         transcriptSettings: RemoteTranscriptSettings? = nil,
@@ -2544,8 +2290,6 @@ public struct RemoteWorkspaceSettings: Codable, Equatable, Sendable {
         mcpWorktreeAccess: Bool,
         mcpAutoAddBrowserScreenshots: Bool
     ) {
-        self.pluginOrder = pluginOrder
-        self.pluginActivation = pluginActivation
         self.availableAgents = availableAgents
         self.mcpShimPath = mcpShimPath
         self.transcriptSettings = transcriptSettings

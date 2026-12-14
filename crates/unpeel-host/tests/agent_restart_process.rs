@@ -637,9 +637,7 @@ fn blank_terminal_never_claims_mcp_registration_or_agent_restart() {
             "sessions",
             "workspace",
             "artifacts",
-            "browser",
-            "apps",
-            "skills"
+            "browser"
         ]
     );
 
@@ -693,9 +691,7 @@ fn blank_terminal_never_claims_mcp_registration_or_agent_restart() {
             "sessions",
             "workspace",
             "artifacts",
-            "browser",
-            "apps",
-            "skills"
+            "browser"
         ]
     );
     let denied_computer = legacy_responses

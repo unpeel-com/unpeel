@@ -38,7 +38,7 @@ provider-specific is the runtime's **integration** — the `setup.rs`
 installer that registers lifecycle hooks and the Unpeel MCP shim
 (`integrations::install::write_mcp_shim`) in the provider's own global
 configuration — which the user installs explicitly
-(`unpeel integrations install <runtime>`, or Install integration on Settings ▸ Agents) and
+(`unpeel integrations install <runtime>`, or Install integration on Settings ▸ Commands) and
 the Host keeps current after upgrades.
 
 Provider-neutral enforcement remains in `unpeel-core`: PTY ownership,
@@ -70,7 +70,7 @@ Important fields:
 - `display`, `install`, and `suggested_presets`: generated into client-safe
   metadata so Mac, iOS, and headless serve do not grow new provider tables. `display.kind`
   is the presentation family (`agent`, `app`, `editor`, `terminal`; default
-  `agent`) so a markdown-editor or Unpeel App CLI gets the right generic logo
+  `agent`) so an editor or other non-agent CLI gets the right generic logo
   without a client special case. A custom `display.icon_asset` must be a
   package-local SVG below `assets/` and declare `icon_source` plus
   `icon_license`. Icons default to template rendering; set
@@ -89,10 +89,10 @@ Important fields:
 - `environment.strip_inherited`: provider identity/session variables that a
   nested Unpeel Host must remove before opening a new terminal.
 - `updates`: optional read-only release lookup (`version_args`, `latest_url`,
-  optional JSON pointer or version delimiters). Checks run lazily on the Host
-  when Agents or Plugins is visible, never during bootstrap. Unknown versions and
-  failed lookups do not claim an update. These recipes are not generated into
-  the client catalog.
+  optional JSON pointer or version delimiters). Reserved metadata: no Host
+  surface runs these checks since the Settings agent installer and update
+  check were removed. These recipes are not generated into the client
+  catalog.
 - `usage.stores`: optional bounded, home-relative session-file patterns used
   only to rank an existing user's agents during first-run preset seeding.
 - `lifecycle`: source, authority, fallback, reliability claims, and the
@@ -111,7 +111,7 @@ Important fields:
   the Host applies while the Session has no hook latch (integration not
   installed); hooks always win once they latch, and screen verdicts never
   send completion notifications.
-- `integration`: user-facing copy for Settings ▸ Agents ▸ Install integration
+- `integration`: user-facing copy for Settings ▸ Commands ▸ Install integration
   agents — `summary` says which of the provider's own files the installer
   edits; optional `manual_command` is the provider's documented way to
   register the MCP shim by hand (`{shim}` is replaced with its path);

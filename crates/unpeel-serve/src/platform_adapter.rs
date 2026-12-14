@@ -50,6 +50,9 @@ pub const ADAPTER_HOST_CAPABILITIES: &[&str] = &[
 /// therefore never appear in `hostProtocol.capabilities`.
 pub const ADAPTER_SERVICES: &[&str] = &[
     "approval.present",
+    // Retired with Unpeel Apps (nothing calls it). Still accepted: a Mac
+    // app built before the removal registers it, and an unknown name
+    // fails the whole registration.
     "app.open-in-editor",
     "artifact.thumbnail",
     "computer.status",

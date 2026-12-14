@@ -44,9 +44,7 @@ unpeel — run and steer CLI agent sessions
   unpeel resume <id>               returned agent: resume in place; stopped: resume terminal
   unpeel stop|rm <id>
   unpeel transcript <id> [--entries N] [--markdown]
-  unpeel open <path|resource> [--with APP] [--kind KIND] [--json]
   unpeel settings list|get <key>|set <key> <value> [--json]
-  unpeel apps list|install <app-id> [--check] [--json]
                                   MCP gates apply to Sessions launched afterward
   unpeel integrations [list]      Unpeel's hooks + MCP integration per agent CLI
   unpeel integrations install <runtime|--all> [--project DIR]
@@ -54,7 +52,7 @@ unpeel — run and steer CLI agent sessions
                                   every Unpeel MCP action from the shell
   unpeel browser open <url>|snapshot|click <t>|fill <t> <text>|screenshot|...
   unpeel artifacts publish <image>   unpeel current   unpeel report <summary>
-  unpeel worktree create <name>      unpeel agents|skills <action> [key=value ...]
+  unpeel worktree create <name>      unpeel agents <action> [key=value ...]
   unpeel presets [list | add <label> <command> | remove <label>]
   unpeel presets star|unstar|enable|disable <label|id>
   unpeel presets edit <label|id> [--label L] [--command C]
@@ -932,7 +930,6 @@ pub fn run(args: &[String]) -> i32 {
         "worktree" | "worktrees" => Ok(crate::mcp_cli::worktree(&args[1..])),
         "artifacts" => Ok(crate::mcp_cli::artifacts(&args[1..])),
         "agents" => Ok(crate::mcp_cli::agents(&args[1..])),
-        "skills" => Ok(crate::mcp_cli::skills(&args[1..])),
         "screen" | "--snapshot" => reference_arg().and_then(|reference| {
             let row = resolve(&reference)?;
             let cols = parsed.number("cols").unwrap_or(100) as u16;
@@ -982,17 +979,12 @@ pub fn run(args: &[String]) -> i32 {
             .and_then(|reference| resolve(&reference))
             .and_then(|row| unpeel_core::session_ops::remove_session(&row.id).map(|_| 0)),
         "transcript" => transcript(&parsed).map(|_| 0),
-        "open" => Ok(crate::open_cli::run(&args[1..])),
         "settings" => match args.get(1).map(String::as_str) {
             Some("--help" | "-h" | "help") if args.len() == 2 => {
                 println!("{}", crate::settings_cli::HELP);
                 Ok(0)
             }
             _ => crate::settings_cli::run(&parsed.positional[1..], parsed.has("json")).map(|_| 0),
-        },
-        "apps" => match args.get(1).map(String::as_str) {
-            Some("describe" | "search" | "context") => Ok(crate::mcp_cli::apps(&args[1..])),
-            _ => Ok(crate::apps_cli::run(&args[1..])),
         },
         "integrations" => crate::integrations_cli::run(&args[1..], parsed.has("json")),
         // `install` is the Host-owned engine verb (unpeel_core::browser_engine);

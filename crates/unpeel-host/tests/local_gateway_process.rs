@@ -166,32 +166,6 @@ fn direct_tls_request(
     response
 }
 
-/// A cleartext request to the worker's loopback hook port (platform and App
-/// routes), which is not the paired-device transport.
-fn direct_mobile_request(
-    port: u16,
-    method: &str,
-    path: &str,
-    bearer: &str,
-    body: &[u8],
-) -> Vec<u8> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .unwrap();
-    write!(
-        stream,
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    )
-    .unwrap();
-    stream.write_all(body).unwrap();
-    stream.flush().unwrap();
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).unwrap();
-    response
-}
-
 struct ScopedChild(Child);
 
 impl ScopedChild {
@@ -569,8 +543,6 @@ fn unified_worker_advertises_and_withdraws_connection_scoped_platform_adapter() 
     )
     .unwrap();
     std::fs::write(app_session_dir.join("output.bin"), b"").unwrap();
-    let open_target = fixture.root.join("open-me.txt");
-    std::fs::write(&open_target, b"open me").unwrap();
     let service = Command::new(env!("CARGO_BIN_EXE_unpeel-host"))
         .arg(unpeel_serve::service::SERVICE_ARG)
         // Test workers never download the Browser MCP or Computer Use engine.
@@ -760,40 +732,6 @@ fn unified_worker_advertises_and_withdraws_connection_scoped_platform_adapter() 
         direct_port.is_some()
     }));
     let direct_port = direct_port.unwrap();
-    let hook_port = std::fs::read(fixture.host_home.join("serve.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
-        .and_then(|status| status.get("hookPort").and_then(serde_json::Value::as_u64))
-        .and_then(|port| u16::try_from(port).ok())
-        .expect("worker hook port");
-    let mut theme_response = String::new();
-    assert!(
-        wait_until(Duration::from_secs(30), || {
-            theme_response = String::from_utf8(direct_mobile_request(
-                hook_port,
-                "POST",
-                "/app-theme/app1",
-                "",
-                br#"{"scheme":"dark"}"#,
-            ))
-            .unwrap();
-            theme_response.contains("#4EC3C9")
-        }),
-        "native overlay theme response: {theme_response}"
-    );
-    let open_body = serde_json::to_vec(&serde_json::json!({
-        "path": open_target,
-    }))
-    .unwrap();
-    let open = direct_mobile_request(hook_port, "POST", "/open-in-editor/app1", "", &open_body);
-    assert!(
-        String::from_utf8_lossy(&open).starts_with("HTTP/1.1 200"),
-        "open-in-editor response: {}",
-        String::from_utf8_lossy(&open)
-    );
-    let request = recv_platform_callback(&captured_rx, "app.open-in-editor");
-    assert!(request.contains("open-me.txt"));
-
     let thumbnail = direct_tls_request(
         &fixture.host_home,
         direct_port,

@@ -173,12 +173,6 @@ private final class PathDraggableTerminalView: TerminalView, NSDraggingSource {
 /// AppKit layout + the wrapper's `fitToSize()`.
 @MainActor
 final class GhosttyTerminalPane: NSView {
-    /// Whether a file/folder drop with no registered App drop target may be
-    /// typed into the terminal as a path. True for shells and agents (the
-    /// path lands on the prompt); false for App panes, where the keystrokes
-    /// would go into the App's UI — an App accepts drops only through the
-    /// semantic drop-target map it registers itself.
-    var acceptsPlainTextDrops = true
     weak var paneDelegate: GhosttyTerminalPaneDelegate?
     var commandClickHandler: ((ClickablePath.Match, String) -> Bool)?
 
@@ -207,10 +201,6 @@ final class GhosttyTerminalPane: NSView {
     /// the hosted TUI (for example Markdown's editing surface). Hover writes
     /// are throttled but intentionally repeat at a stationary edge so the TUI
     /// can continue auto-scrolling.
-    private var appDropTargetActive = false
-    private var lastAppDropHoverCell: (row: Int, column: Int)?
-    private var lastAppDropHoverAt: TimeInterval = 0
-    private static let appDropHoverInterval: TimeInterval = 0.075
 
     /// Ghostty reports the semantic target beneath the pointer for explicit
     /// links. Only a local `file://` URL can arm the native drag source.
@@ -1085,33 +1075,16 @@ final class GhosttyTerminalPane: NSView {
     /// newline so the user can keep typing.
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard Self.canReadDropReferences(from: sender.draggingPasteboard) else {
-            finishAppDropHover()
-            return []
-        }
-        updateAppDropHover(sender)
-        return dropOperation(sender)
-    }
-
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard Self.canReadDropReferences(from: sender.draggingPasteboard) else {
-            finishAppDropHover()
-            return []
-        }
-        updateAppDropHover(sender)
-        return dropOperation(sender)
-    }
-
-    /// `.copy` on a registered App drop target or on a plain terminal;
-    /// nothing (the "not allowed" cursor) over an App pane elsewhere.
-    private func dropOperation(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if !acceptsPlainTextDrops && appDropTargetCell(sender) == nil {
             return []
         }
         return .copy
     }
 
-    override func draggingExited(_ sender: NSDraggingInfo?) {
-        finishAppDropHover()
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard Self.canReadDropReferences(from: sender.draggingPasteboard) else {
+            return []
+        }
+        return .copy
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -1123,22 +1096,6 @@ final class GhosttyTerminalPane: NSView {
                 projectRoot: projectRootDirectory
             ))
         }.joined(separator: " ")
-        if let cell = appDropTargetCell(sender),
-           let sessionDirectory,
-           TerminalDropTargetMap.writeEvent(
-               kind: .drop,
-               row: cell.row,
-               column: cell.column,
-               text: text,
-               references: references,
-               to: sessionDirectory
-           )
-        {
-            resetAppDropHover()
-            return true
-        }
-        resetAppDropHover()
-        guard acceptsPlainTextDrops else { return false }
         return insertDroppedText(text)
     }
 
@@ -1160,8 +1117,7 @@ final class GhosttyTerminalPane: NSView {
     }
 
     private func pasteImageOrFileReferencesFromPasteboard() -> Bool {
-        guard acceptsPlainTextDrops,
-              Self.pastePayloadKind(of: .general) == .dropReferences
+        guard Self.pastePayloadKind(of: .general) == .dropReferences
         else { return false }
         let references = Self.dropReferences(from: .general)
         guard !references.isEmpty else { return false }
@@ -1172,58 +1128,6 @@ final class GhosttyTerminalPane: NSView {
             ))
         }.joined(separator: " ")
         return insertDroppedText(text)
-    }
-
-    private func appDropTargetCell(
-        _ sender: NSDraggingInfo
-    ) -> (row: Int, column: Int)? {
-        guard let sessionDirectory,
-              let cell = terminalView.viewportCell(atWindowPoint: sender.draggingLocation),
-              let map = TerminalDropTargetMap.load(from: sessionDirectory),
-              map.accepts(
-                  row: cell.row,
-                  column: cell.column,
-                  nowMilliseconds: TerminalDropTargetMap.nowMilliseconds
-              )
-        else { return nil }
-        return cell
-    }
-
-    private func updateAppDropHover(_ sender: NSDraggingInfo) {
-        guard let cell = appDropTargetCell(sender), let sessionDirectory else {
-            finishAppDropHover()
-            return
-        }
-        appDropTargetActive = true
-        let now = ProcessInfo.processInfo.systemUptime
-        let changed = lastAppDropHoverCell?.row != cell.row
-            || lastAppDropHoverCell?.column != cell.column
-        guard changed || now - lastAppDropHoverAt >= Self.appDropHoverInterval else {
-            return
-        }
-        if TerminalDropTargetMap.writeEvent(
-            kind: .hover,
-            row: cell.row,
-            column: cell.column,
-            to: sessionDirectory
-        ) {
-            lastAppDropHoverCell = cell
-            lastAppDropHoverAt = now
-        }
-    }
-
-    private func finishAppDropHover() {
-        guard appDropTargetActive else { return }
-        if let sessionDirectory {
-            _ = TerminalDropTargetMap.writeEvent(kind: .leave, to: sessionDirectory)
-        }
-        resetAppDropHover()
-    }
-
-    private func resetAppDropHover() {
-        appDropTargetActive = false
-        lastAppDropHoverCell = nil
-        lastAppDropHoverAt = 0
     }
 
     /// Decode the explicit OSC 8 link used to arm a local path drag. A remote
@@ -1247,22 +1151,7 @@ final class GhosttyTerminalPane: NSView {
         column: Int,
         rowText _: String
     ) -> String? {
-        if let sessionDirectory,
-           let map = TerminalPathDragMap.load(from: sessionDirectory),
-           let path = map.path(
-               atScreenRow: row,
-               column: column,
-               nowMilliseconds: TerminalPathDragMap.nowMilliseconds
-           ),
-           FileManager.default.fileExists(atPath: path)
-        {
-            return path
-        }
-
-        // Standard OSC 8 file links remain a useful fallback for terminal
-        // programs that do not publish the richer row map. Some Ghostty link
-        // modes only surface hover meaning while a modifier is held, which is
-        // why the exact row map above is the primary direct-drag path.
+        // Standard OSC 8 file links arm a direct path drag.
         guard let path = Self.localDragPath(fromLink: hoveredLink),
               FileManager.default.fileExists(atPath: path)
         else { return nil }

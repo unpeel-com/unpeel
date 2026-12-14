@@ -103,7 +103,7 @@ fn install_one(runtime: &str, project: Option<&str>, json: bool) -> Result<i32, 
 }
 
 fn install_all(json: bool) -> Result<i32, String> {
-    let inventory = unpeel_core::plugins::agents_wire();
+    let inventory = unpeel_core::agent_presets::agents_wire();
     let present: std::collections::HashSet<String> = inventory
         .as_array()
         .into_iter()

@@ -85,7 +85,7 @@ final class SurfaceCache: ObservableObject {
         let sessionsDir: URL
         /// The hosted PTY this pane's `unpeel-attach` was started against
         /// (child pid + kernel start time). A Session keeps its id across a
-        /// Host reload (`session.reload`, Restart App), but its socket and
+        /// Host reload (`session.reload`), but its socket and
         /// journal are new: a pane built for the old host would sit on a dead
         /// attach, so a live Session with a different identity gets a fresh
         /// pane instead of the cached one.
@@ -220,7 +220,6 @@ final class SurfaceCache: ObservableObject {
             }
         }
         if let existing = panes[session.id] {
-            existing.pane.acceptsPlainTextDrops = session.activeApp == nil
             // Working directory / command can change across restart; keep
             // the record current so theme reloads resolve against the right
             // paths.
@@ -264,7 +263,6 @@ final class SurfaceCache: ObservableObject {
             ),
             style: frameStyle.paneStyle
         )
-        pane.acceptsPlainTextDrops = session.activeApp == nil
         panes[session.id] = PaneRecord(
             pane: pane,
             frameStyle: frameStyle,

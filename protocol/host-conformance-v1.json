@@ -772,6 +772,33 @@
       }
     },
     {
+      "id": "presets.enabled-not-boolean",
+      "method": "POST",
+      "path": "/mobile/presets",
+      "body": {
+        "presetID": "conformance-preset",
+        "enabled": "no"
+      },
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "presets.enabled-with-removed",
+      "method": "POST",
+      "path": "/mobile/presets",
+      "body": {
+        "presetID": "conformance-preset",
+        "enabled": false,
+        "removed": true
+      },
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
       "id": "workspace-settings.empty-noop",
       "method": "POST",
       "path": "/mobile/workspace-settings",
@@ -861,11 +888,11 @@
       }
     },
     {
-      "id": "openers.unknown-selector",
+      "id": "openers.non-file-selector",
       "method": "POST",
       "path": "/mobile/openers",
       "body": {
-        "selector": "file:text/unknown",
+        "selector": "resource:folder",
         "opener": "editor"
       },
       "expected": {
@@ -874,23 +901,13 @@
       }
     },
     {
-      "id": "openers.app-must-declare-resource",
+      "id": "openers.app-target-retired",
       "method": "POST",
       "path": "/mobile/openers",
       "body": {
         "selector": "file:text/markdown",
-        "opener": "app:unpeel.app.filetree"
+        "opener": "app:unpeel.app.markdown"
       },
-      "expected": {
-        "native": 400,
-        "tui": 400
-      }
-    },
-    {
-      "id": "apps-install.malformed-id",
-      "method": "POST",
-      "path": "/mobile/apps/install",
-      "body": {},
       "expected": {
         "native": 400,
         "tui": 400
@@ -931,37 +948,6 @@
       }
     },
     {
-      "id": "apps-open.missing-resource",
-      "method": "POST",
-      "path": "/mobile/apps/open",
-      "body": {
-        "callerSessionID": "caller",
-        "appID": "unpeel.app.markdown"
-      },
-      "expected": {
-        "native": 400,
-        "tui": 400
-      }
-    },
-    {
-      "id": "apps-open.app-must-declare-media-type",
-      "method": "POST",
-      "path": "/mobile/apps/open",
-      "body": {
-        "callerSessionID": "caller",
-        "appID": "unpeel.app.filetree",
-        "mediaType": "text/markdown",
-        "resource": {
-          "kind": "file",
-          "id": "/tmp/readme.md"
-        }
-      },
-      "expected": {
-        "native": 400,
-        "tui": 400
-      }
-    },
-    {
       "id": "unknown-route",
       "method": "GET",
       "path": "/mobile/definitely-not-a-route",
@@ -971,139 +957,18 @@
       }
     },
     {
-      "id": "plugins.invalid-id",
-      "method": "POST",
-      "path": "/mobile/workspace-settings",
-      "body": {
-        "pluginActivation": {
-          "id": "unknown.plugin",
-          "active": false
-        }
-      },
-      "expected": {
-        "native": 400,
-        "tui": 400
-      }
-    },
-    {
-      "id": "plugins.invalid-active",
+      "id": "workspace-settings.retired-plugin-keys-ignored",
       "method": "POST",
       "path": "/mobile/workspace-settings",
       "body": {
         "pluginActivation": {
           "id": "com.anthropic.claude-code",
-          "active": "no"
-        }
-      },
-      "expected": {
-        "native": 400,
-        "tui": 400
-      }
-    },
-    {
-      "id": "plugins.missing-id",
-      "method": "POST",
-      "path": "/mobile/workspace-settings",
-      "body": {
-        "pluginActivation": {
-          "active": true
-        }
-      },
-      "expected": {
-        "native": 400,
-        "tui": 400
-      }
-    },
-    {
-      "id": "plugins.deactivate",
-      "method": "POST",
-      "path": "/mobile/workspace-settings",
-      "body": {
-        "pluginActivation": {
-          "id": "unpeel.app.markdown",
           "active": false
-        }
-      },
-      "expected": {
-        "native": 200,
-        "tui": 200
-      }
-    },
-    {
-      "id": "plugins.activate",
-      "method": "POST",
-      "path": "/mobile/workspace-settings",
-      "body": {
-        "pluginActivation": {
-          "id": "unpeel.app.markdown",
-          "active": true
-        }
-      },
-      "expected": {
-        "native": 200,
-        "tui": 200
-      }
-    },
-    {
-      "id": "plugins.order.invalid-type",
-      "method": "POST",
-      "path": "/mobile/workspace-settings",
-      "body": {
-        "pluginOrder": "claude"
-      },
-      "expected": {
-        "native": 400,
-        "tui": 400
-      }
-    },
-    {
-      "id": "plugins.order.duplicate",
-      "method": "POST",
-      "path": "/mobile/workspace-settings",
-      "body": {
+        },
         "pluginOrder": [
-          "com.openai.codex",
-          "com.openai.codex"
-        ]
-      },
-      "expected": {
-        "native": 400,
-        "tui": 400
-      }
-    },
-    {
-      "id": "plugins.order.unknown",
-      "method": "POST",
-      "path": "/mobile/workspace-settings",
-      "body": {
-        "pluginOrder": [
-          "does.not.exist"
-        ]
-      },
-      "expected": {
-        "native": 400,
-        "tui": 400
-      }
-    },
-    {
-      "id": "plugins.order.valid",
-      "method": "POST",
-      "path": "/mobile/workspace-settings",
-      "body": {
-        "pluginOrder": [
-          "unpeel.app.markdown",
           "com.anthropic.claude-code"
         ]
       },
-      "expected": {
-        "native": 200,
-        "tui": 200
-      }
-    },
-    {
-      "id": "plugin-updates.read",
-      "method": "GET",
-      "path": "/mobile/plugin-updates",
       "expected": {
         "native": 200,
         "tui": 200
@@ -1209,24 +1074,9 @@
   ],
   "additiveBootstrapFields": [
     {
-      "field": "availableApps",
-      "required": true,
-      "note": "Official Host catalog, including missing Apps, for install prompts and Settings."
-    },
-    {
-      "field": "installedApps",
-      "required": true,
-      "note": "Live Host PATH subset of availableApps."
-    },
-    {
       "field": "openers",
       "required": true,
-      "note": "Host-owned typed resource selector to app/editor/system preference map."
-    },
-    {
-      "field": "appPresentations",
-      "required": true,
-      "note": "Validated semantic App companion bindings, including reveal revisions, for pane projection in local and remote Controllers."
+      "note": "Host-owned file:<type/subtype> to editor/system preference map."
     },
     {
       "field": "hostIsolationTier",

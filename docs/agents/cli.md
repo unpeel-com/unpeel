@@ -197,8 +197,6 @@ unpeel current                               # sessions current: you + pane neig
 unpeel report <summary> [--status update|done|blocked] [--details TEXT]
 unpeel worktree create <name> [--branch B] [--base REF] [--project ID]
 unpeel agents <action> [key=value ...]       # occupants, transcripts, wait
-unpeel skills <action> [key=value ...]
-unpeel apps describe|search|context [key=value ...]
 ```
 
 `key=value` values that parse as JSON (`true`, `42`, `["down","enter"]`,
@@ -249,49 +247,18 @@ status, with no environment plumbing. A remote Host has its own machine
 home.
 The Host verb is `integrations.install` (`POST /mobile/integrations/install`,
 `{"runtimeID": …}`), and bootstrap's `availableAgents` rows carry
-`integrationInstallable`/`integrationInstalled`, plus the package's `integrationSummary` / `integrationManualCommand` and the Host's `mcpShimPath`, for Settings ▸ Agents.
+`integrationInstallable`/`integrationInstalled`, plus the package's `integrationSummary` / `integrationManualCommand` and the Host's `mcpShimPath`, for the per-command Install integration on Settings ▸ Commands.
 
-### Unpeel Apps (`unpeel apps`)
-
-Official App discovery and installation are Host-owned, so the same commands
-work in the default workspace, an isolated local workspace, and a remote
-Linux/SSH Host:
+### File openers (`unpeel settings openers`)
 
 ```text
-unpeel apps list [--json]
-unpeel apps install <app-id> [--check] [--yes] [--json]
-unpeel apps update [<app-id>] [--check] [--yes] [--json]   # reinstall Apps behind the registry version (--check: exit 3 = available)
-unpeel apps link <app-id> <executable>       # dev mode: symlink a local build into the slot
-unpeel apps unlink <app-id>                  # remove only such a link
-unpeel open <path> [--with <app-id>] [--media-type <type>] [--json]
-unpeel open git:working-tree [--with diffs] [--json]
-unpeel open <resource-id> --kind <resource-kind> [--with <app-id>] [--json]
-unpeel settings openers set <file:media-type|resource:kind> <editor|system|app:id>
+unpeel settings openers set <file:media-type|resource:kind> <editor|system>
 ```
 
-The embedded `protocol/app-registry.json` is the allowlist. Managed copies
-land under `~/.unpeel/apps/bin`; installation selects the Host platform,
-requires the release archive's `.sha256` sidecar, extracts only the declared
-binary, and atomically replaces it under a flock. `--check` reports exit 3
-when the App is absent and never downloads. Bootstrap publishes the catalog,
-installed subset, and typed opener map to capability-aware Controllers.
-Direct installs prompt on an interactive terminal. Noninteractive automation
-must pass `--yes`; without it the CLI fails closed. `--check` never prompts or
-downloads.
-
-`unpeel open` is the user-facing dispatcher. It normalizes the argument into
-a typed resource, resolves a workspace preference or the registry's
-`default_for`, offers to install a missing official App only on an interactive
-terminal, and passes the resource as one shell-safe argument to the exact
-resolved executable. Inside an Unpeel Session it uses the shared `app_open`
-operation to create/reuse a companion pane. Outside a Session it launches the
-same command as a new hosted App Session. Noninteractive calls never install
-implicitly; the error names the exact `unpeel apps install` command.
-
-Opener preferences and managed binaries are per workspace Host. This is what
-makes the same flow work on isolated local workspaces and SSH/Linux Hosts: the
-registry, file/resource, installation, and App process all live on the Host.
-The Controller never copies or executes a remote App locally.
+Opener preferences are per workspace Host and choose how a clicked file or
+resource opens: in the configured editor or with the system default. The
+`app:<id>` targets, `unpeel open`, and `unpeel apps` were removed together
+with Unpeel Apps; a stored `app:` preference is ignored.
 
 ### Desktop-session service (`unpeel serve install --graphical`)
 

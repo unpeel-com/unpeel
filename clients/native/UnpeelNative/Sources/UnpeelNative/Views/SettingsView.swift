@@ -23,7 +23,7 @@
 //                 no ambience presets natively yet). Persists as a native
 //                 UserDefaults overlay over the read-only app-state.json
 //                 `theme` (the native app must never write that file).
-//  - Agents / Plugins → installation, connection, activation, Host-owned launch commands
+//  - Commands → Host-owned launch commands and agent integrations
 //  - Agent access → the unpeel MCP policies (Sessions + Browser)
 //  - Worktrees → WorktreesSettingsPanel (gated on the Git worktrees
 //                experiment: agent-worktree discovery + this workspace's list)
@@ -47,11 +47,10 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     // the scope selector below). Remote keeps inbound
     // devices, Link, and legacy license.
     case workspaces
-    /// The agent CLIs on the Host: install, connect (hooks + MCP), launch
-    /// commands, activation. Enum order is nav order.
+    /// Commands: the Host's launch commands (presets) and inline agent
+    /// integrations. The raw value is the released "agents" spelling; never
+    /// change it. Enum order is nav order.
     case agents
-    /// Unpeel Apps under their user-facing name.
-    case plugins
     case git
     /// What agents may do through Unpeel's tools (the Sessions and Browser
     /// domain policies on one page).
@@ -82,8 +81,10 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch rawValue {
         // Agents & Apps split into Agents and Plugins (2026-09-16); the
         // one-page MCP group (MCP Settings, Sessions use, Browser use)
-        // became Agents (connections) + Agent access (policies).
-        case "presets", "agentsApps", "mcp": return .agents
+        // became Agents (connections) + Agent access (policies). Plugins
+        // were removed and Agents became Commands: every old spelling lands
+        // on Commands.
+        case "presets", "agentsApps", "mcp", "plugins": return .agents
         case "sessions", "browser": return .agentAccess
         case "profiles": return .workspaces
         case "features": return .features
@@ -122,7 +123,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     /// `settings.presets.set` is the first.
     static var hostScopedCases: [SettingsTab] {
         [
-            .agents, .plugins, .git, .agentAccess, .presets, .appearance, .transcripts,
+            .agents, .git, .agentAccess, .presets, .appearance, .transcripts,
             .notifications, .computer, .features, .advanced,
         ]
     }
@@ -130,11 +131,10 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .appearance: return "Appearance"
-        case .agents: return "Agents"
-        case .plugins: return "Plugins"
+        case .agents: return "Commands"
         case .git: return "Git"
         case .agentAccess: return "Agent access"
-        case .presets: return "Agents"
+        case .presets: return "Commands"
         case .mobile: return "Remote Control"
         case .workspaces: return "Workspaces"
         case .transcripts: return "Transcripts"
@@ -152,7 +152,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .appearance: return .settingsAppearance
         case .agents: return .settingsAgents
-        case .plugins: return .settingsPlugins
         case .git: return .settingsGit
         case .agentAccess: return .settingsAgentAccess
         case .presets: return .settingsPresets
@@ -1376,15 +1375,6 @@ private struct RemoteAppearanceSettingsPanel: View {
                     }
 
                     Section {
-                        OpenResourcesSettingsRows(runtime: runtime)
-                    } header: {
-                        SettingsSectionHeader(
-                            title: "Open resources",
-                            description: "Choose which Host-side App opens each supported type in this workspace."
-                        )
-                    }
-
-                    Section {
                         TransparencySliderRow(
                             title: "Background",
                             value: Binding(
@@ -2067,11 +2057,8 @@ struct SettingsContentHost: View {
         // honestly instead of silently editing this instance.
         if store.selectedHostScope != .local, selectedTab != .workspaces {
             if selectedTab == .agents || selectedTab == .presets {
-                // Inventory, integrations, and preset editing all use Host verbs.
-                PluginSettingsPanel(store: store, runtime: store.remoteHostRuntime, scope: .agents)
-                    .id(store.selectedHostScope.paneScopeID)
-            } else if selectedTab == .plugins {
-                PluginSettingsPanel(store: store, runtime: store.remoteHostRuntime, scope: .plugins)
+                // Command editing and integrations all use Host verbs.
+                CommandsSettingsPanel(runtime: store.remoteHostRuntime)
                     .id(store.selectedHostScope.paneScopeID)
             } else if selectedTab == .git {
                 GitSettingsPanel(store: store, runtime: store.remoteHostRuntime)
@@ -2173,10 +2160,7 @@ struct SettingsContentHost: View {
         case .appearance:
             AppearanceSettingsPanel(store: store)
         case .agents, .presets:
-            PluginSettingsPanel(store: store, runtime: store.remoteHostRuntime, scope: .agents)
-                .id(store.selectedHostScope.paneScopeID)
-        case .plugins:
-            PluginSettingsPanel(store: store, runtime: store.remoteHostRuntime, scope: .plugins)
+            CommandsSettingsPanel(runtime: store.remoteHostRuntime)
                 .id(store.selectedHostScope.paneScopeID)
         case .git:
             GitSettingsPanel(store: store, runtime: store.remoteHostRuntime)
@@ -2309,172 +2293,6 @@ struct SettingsMainBackground: View {
 }
 
 // MARK: - Appearance panel (settings/AppearancePanel.svelte, mode only)
-
-private struct OpenResourcesSettingsRows: View {
-    @ObservedObject var runtime: RemoteHostRuntime
-    @State private var overrides: [String: String] = [:]
-    @State private var installing: Set<String> = []
-    @State private var errorMessage: String?
-
-    private var apps: [RemoteAppSummary] {
-        runtime.snapshot?.availableApps ?? []
-    }
-
-    private var installedIDs: Set<String> {
-        Set((runtime.snapshot?.installedApps ?? []).map(\.id))
-            .union(apps.filter { $0.installed }.map(\.id))
-    }
-
-    private var selectors: [String] {
-        let fileSelectors = apps.flatMap(\.mediaTypes).map { "file:\($0)" }
-        let resourceSelectors = apps.flatMap(\.resourceKinds).map { "resource:\($0)" }
-        return Array(Set(fileSelectors + resourceSelectors)).sorted {
-            selectorTitle($0) < selectorTitle($1)
-        }
-    }
-
-    var body: some View {
-        // `LabeledContent` so the grouped Form places the control cluster on
-        // its trailing edge like every other row: a plain HStack + Spacer
-        // left the picker short of the edge by an Install button's width
-        // once the App was installed and the button dropped out.
-        ForEach(selectors, id: \.self) { selector in
-            LabeledContent(selectorTitle(selector)) {
-                HStack(spacing: 10) {
-                    Picker("", selection: selection(for: selector)) {
-                        ForEach(apps.filter { $0.handles(selector: selector) }) { app in
-                            Text(app.name + (installedIDs.contains(app.id) ? "" : " (Not installed)"))
-                                .tag("app:\(app.id)")
-                        }
-                        if selector.hasPrefix("file:") {
-                            Divider()
-                            Text("Default Editor").tag("editor")
-                            Text("System Default").tag("system")
-                        }
-                    }
-                    .labelsHidden()
-                    // Hug the chosen name so every opener menu ends at the
-                    // trailing edge like the editor picker above it; a fixed
-                    // width centered each label at a different x.
-                    .fixedSize()
-
-                    if let app = selectedMissingApp(for: selector) {
-                        Button {
-                            install(app)
-                        } label: {
-                            if installing.contains(app.id) {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("Install")
-                            }
-                        }
-                        .controlSize(.small)
-                        .disabled(installing.contains(app.id))
-                    } else if let app = selectedOutdatedApp(for: selector) {
-                    // Same Host installer, same verified tarball; running
-                    // panes keep the old binary until Restart App.
-                    Button {
-                        install(app)
-                    } label: {
-                        if installing.contains(app.id) {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text(app.version.map { "Update to \($0)" } ?? "Update")
-                        }
-                    }
-                    .controlSize(.small)
-                    .disabled(installing.contains(app.id))
-                    .help(app.installedVersion.map { "Installed: \($0)" } ?? "Installed version unknown")
-                }
-                }
-            }
-        }
-        if let errorMessage {
-            Text(errorMessage)
-                .font(.system(size: 11))
-                .foregroundStyle(.red)
-        }
-    }
-
-    private func selection(for selector: String) -> Binding<String> {
-        Binding(
-            get: {
-                overrides[selector]
-                    ?? runtime.snapshot?.openers?[selector]
-                    ?? apps.first(where: {
-                        $0.handles(selector: selector) && $0.defaultFor.contains(selector)
-                    })
-                        .map { "app:\($0.id)" }
-                    ?? singleHandler(for: selector)
-                        .map { "app:\($0.id)" }
-                    ?? (selector.hasPrefix("file:") ? "editor" : "")
-            },
-            set: { opener in
-                overrides[selector] = opener
-                errorMessage = nil
-                Task { @MainActor in
-                    do {
-                        try await runtime.setOpener(selector: selector, opener: opener)
-                    } catch {
-                        overrides.removeValue(forKey: selector)
-                        errorMessage = error.localizedDescription
-                    }
-                }
-            }
-        )
-    }
-
-    private func singleHandler(for selector: String) -> RemoteAppSummary? {
-        let matches = apps.filter { $0.handles(selector: selector) }
-        return matches.count == 1 ? matches[0] : nil
-    }
-
-    private func selectedMissingApp(for selector: String) -> RemoteAppSummary? {
-        let opener = selection(for: selector).wrappedValue
-        guard opener.hasPrefix("app:") else { return nil }
-        let appID = String(opener.dropFirst(4))
-        guard !installedIDs.contains(appID) else {
-            return nil
-        }
-        return apps.first { $0.id == appID }
-    }
-
-    /// The selected App when it is installed on this Host but the Host's
-    /// registry publishes a different version.
-    private func selectedOutdatedApp(for selector: String) -> RemoteAppSummary? {
-        let opener = selection(for: selector).wrappedValue
-        guard opener.hasPrefix("app:") else { return nil }
-        let appID = String(opener.dropFirst(4))
-        return apps.first { $0.id == appID && $0.installed && $0.updateAvailable }
-    }
-
-    private func install(_ app: RemoteAppSummary) {
-        installing.insert(app.id)
-        errorMessage = nil
-        Task { @MainActor in
-            defer { installing.remove(app.id) }
-            do {
-                try await runtime.installApp(app.id)
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func selectorTitle(_ selector: String) -> String {
-        switch selector {
-        case "file:text/markdown": "Markdown"
-        case "file:text/csv": "CSV"
-        case "resource:folder": "Folders"
-        case "resource:git.working-tree": "Git changes"
-        case "resource:github.repository": "GitHub repositories"
-        default:
-            selector
-                .replacingOccurrences(of: "file:", with: "")
-                .replacingOccurrences(of: "resource:", with: "")
-        }
-    }
-}
 
 /// Native Appearance panel: the theme mode picker. The Svelte panel's
 /// second control (Ambience color schemes) has no native machinery yet, so
@@ -2649,13 +2467,11 @@ struct AppearanceSettingsPanel: View {
                     .pickerStyle(.menu)
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.foreground)
-
-                    OpenResourcesSettingsRows(runtime: store.remoteHostRuntime)
                 } header: {
                     SettingsSectionHeader(
-                        title: "Open resources",
-                        description: "Choose what opens each supported type in this workspace. The editor is "
-                            + "also used by \"Open in editor\" and the titlebar open button."
+                        title: "Editor",
+                        description: "Opens files you ⌘-click in the terminal, \"Open in editor\", and the "
+                            + "titlebar open button."
                     )
                 }
 

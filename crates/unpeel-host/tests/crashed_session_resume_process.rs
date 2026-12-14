@@ -67,7 +67,6 @@ fn manifest(session_id: &str, pid: u32) -> HostedSessionManifest {
         managed_storage_path: None,
         resume_failure_markers: Vec::new(),
         runtime: None,
-        active_app: None,
         runtime_launch_generation: 0,
         runtime_launch_pending: false,
         runtime_launched_at: None,

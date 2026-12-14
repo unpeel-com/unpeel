@@ -244,7 +244,6 @@ final class RemoteHostRuntime: ObservableObject {
         if let pinnedHostID, let seedHostID = seed.macID, seedHostID != pinnedHostID {
             return
         }
-        UnpeelAppIconCatalog.update(seed.availableApps ?? [])
         snapshot = seed
         if selectedSessionID == nil, !replacementDefaultSelectionSuppressed {
             selectedSessionID = Self.defaultSessionID(in: seed)
@@ -2050,9 +2049,6 @@ final class RemoteHostRuntime: ObservableObject {
                 pendingCreatedSelectionID = nil
             }
         }
-        // App marks are data from the Host's catalog; keep the icon
-        // resolvers current before any row re-renders against `next`.
-        UnpeelAppIconCatalog.update(next.availableApps ?? [])
         if snapshot.map({ !Self.snapshotContentEqual($0, next) }) ?? true {
             snapshot = next
         }
@@ -2207,10 +2203,7 @@ final class RemoteHostRuntime: ObservableObject {
             projects: snapshot.projects,
             presets: snapshot.presets,
             workspaceSettings: snapshot.workspaceSettings,
-            availableApps: snapshot.availableApps,
-            installedApps: snapshot.installedApps,
             openers: snapshot.openers,
-            appPresentations: snapshot.appPresentations,
             // Host bootstrap order is newest-first. A correlated create is
             // necessarily newer than the snapshot it raced, so keep that
             // invariant while the real manifest catches up.
@@ -3371,10 +3364,7 @@ final class RemoteHostRuntime: ObservableObject {
             && lhs.remoteServerCertificateFingerprint
                 == rhs.remoteServerCertificateFingerprint
             && lhs.workspaceSettings == rhs.workspaceSettings
-            && lhs.availableApps == rhs.availableApps
-            && lhs.installedApps == rhs.installedApps
             && lhs.openers == rhs.openers
-            && lhs.appPresentations == rhs.appPresentations
             && lhs.experimentalWorktreesEnabled == rhs.experimentalWorktreesEnabled
             && lhs.proEntitled == rhs.proEntitled
             && lhs.pendingApprovals == rhs.pendingApprovals
@@ -3454,11 +3444,10 @@ extension RemoteHostRuntime {
         static let projectNameSet = "project.name.set"
         static let projectPinSet = "project.pin.set"
         static let presetsSet = RemoteControlProtocol.presetsSetCapability
+        static let presetsEnabled = RemoteControlProtocol.presetsEnabledCapability
         static let workspaceSettingsSet = RemoteControlProtocol.workspaceSettingsSetCapability
         static let openersSet = RemoteControlProtocol.openersSetCapability
-        static let appsInstall = RemoteControlProtocol.appsInstallCapability
         static let integrationsInstall = RemoteControlProtocol.integrationsInstallCapability
-        static let appsOpen = RemoteControlProtocol.appsOpenCapability
         static let transcriptMarkdown = "session.transcript.markdown"
         static let pairingInvitation = "pairing.invitation"
         static let artifactUpload = "artifact.upload"
@@ -3756,14 +3745,6 @@ extension RemoteHostRuntime {
         }
     }
 
-    func pluginUpdates() async throws -> RemotePluginUpdates {
-        let (connection, _) = try requireConnection(
-            capability: RemoteControlProtocol.pluginUpdatesCapability, operation: "check for updates")
-        let updates = try await connection.backend.pluginUpdates()
-        guard isCurrent(connection), connectionBootstrapped else { throw CancellationError() }
-        return updates
-    }
-
     func gitSettings() async throws -> RemoteGitSettings {
         let (connection, _) = try requireConnection(
             capability: RemoteControlProtocol.gitSettingsReadCapability, operation: "Git settings")
@@ -3780,41 +3761,12 @@ extension RemoteHostRuntime {
         }
     }
 
-    func setPluginOrder(_ ids: [String]) async throws {
-        try await performOrganizationVerb(
-            capability: RemoteControlProtocol.pluginsOrderCapability,
-            operation: "reorder agents and apps"
-        ) { backend in
-            _ = try await backend.setWorkspaceSettings(patch: RemoteWorkspaceSettingsPatch(pluginOrder: ids))
-        }
-    }
-
-    func setPluginActive(id: String, active: Bool) async throws {
-        try await performOrganizationVerb(
-            capability: RemoteControlProtocol.pluginsSetCapability,
-            operation: active ? "activate plugin" : "deactivate plugin"
-        ) { backend in
-            _ = try await backend.setWorkspaceSettings(patch: RemoteWorkspaceSettingsPatch(
-                pluginActivation: RemotePluginActivationPatch(id: id, active: active)
-            ))
-        }
-    }
-
     func setOpener(selector: String, opener: String) async throws {
         try await performOrganizationVerb(
             capability: HostOperation.openersSet,
             operation: "resource opener"
         ) { backend in
             _ = try await backend.setOpener(selector: selector, opener: opener)
-        }
-    }
-
-    func installApp(_ appID: String) async throws {
-        try await performOrganizationVerb(
-            capability: HostOperation.appsInstall,
-            operation: "App install"
-        ) { backend in
-            _ = try await backend.installApp(appID: appID)
         }
     }
 
@@ -3827,29 +3779,6 @@ extension RemoteHostRuntime {
             operation: "integration install"
         ) { backend in
             _ = try await backend.installIntegration(runtimeID: runtimeID)
-        }
-    }
-
-    func openApp(
-        _ appID: String,
-        resourceKind: String,
-        mediaType: String?,
-        resourceID: String,
-        callerSessionID: String
-    ) async throws {
-        let requestID = UUID().uuidString.lowercased()
-        try await performOrganizationVerb(
-            capability: HostOperation.appsOpen,
-            operation: "App open"
-        ) { backend in
-            _ = try await backend.openApp(
-                callerSessionID: callerSessionID,
-                appID: appID,
-                resourceKind: resourceKind,
-                mediaType: mediaType,
-                resourceID: resourceID,
-                requestID: requestID
-            )
         }
     }
 

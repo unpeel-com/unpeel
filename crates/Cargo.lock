@@ -1124,14 +1124,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "unpeel-apps"
-version = "0.7.8"
-dependencies = [
- "base64 0.22.1",
- "serde_json",
-]
-
-[[package]]
 name = "unpeel-cli"
 version = "0.7.8"
 dependencies = [

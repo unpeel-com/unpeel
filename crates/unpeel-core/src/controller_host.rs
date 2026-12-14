@@ -182,13 +182,10 @@ impl ControllerHostRuntime {
                 preset_patch_response(&request.body, &presets)
             }
             ("POST", "/mobile/workspace-settings") => workspace_settings_response(&request.body),
-            ("GET", "/mobile/plugin-updates") => (200, crate::plugin_updates::request()),
             ("GET", "/mobile/git-settings") => (200, crate::git_settings::read()),
             ("POST", "/mobile/git-settings") => crate::git_settings::write(&request.body),
             ("POST", "/mobile/openers") => opener_response(&request.body),
-            ("POST", "/mobile/apps/install") => app_install_response(&request.body),
             ("POST", "/mobile/integrations/install") => integration_install_response(&request.body),
-            ("POST", "/mobile/apps/open") => app_open_response(&request.body, self.hook_port),
             ("POST", "/mobile/resize-desktop") => resize_desktop(request),
             // Approval queues live inside the native app or TUI. This
             // disk-only adapter must not invent an empty queue or accept a
@@ -347,16 +344,9 @@ impl DiskCatalog {
             });
         }
 
-        let (mut wire_presets, mut create_presets) = presets(&state);
-        let agents = crate::plugins::agents_wire();
-        let apps = crate::app_installer::catalog_wire();
-        crate::plugins::project_presets(
-            &state,
-            &agents,
-            &apps,
-            &mut wire_presets,
-            &mut create_presets,
-        );
+        let (mut wire_presets, create_presets) = presets(&state);
+        let agents = crate::agent_presets::agents_wire();
+        crate::agent_presets::mark_defaults(&mut wire_presets);
         let activity_log =
             crate::activity_log::ActivityLogStore::load_default().unwrap_or_default();
         let mut sessions = Vec::new();
@@ -404,8 +394,6 @@ impl DiskCatalog {
         workspace_settings["mcpShimPath"] =
             json!(crate::integrations::install::mcp_shim_path().to_string_lossy());
         let openers = wire_openers(&state);
-        let app_presentations = crate::app_presentations::controller_app_presentations_wire()
-            .unwrap_or_else(|_| json!({ "version": 1, "instances": [], "presentations": [] }));
         let experimental_worktrees_enabled = workspace_settings
             .get("experimentalSettings")
             .and_then(|settings| settings.get("worktrees"))
@@ -437,10 +425,7 @@ impl DiskCatalog {
                 // can SHOW current values before editing them through
                 // `settings.workspace.set`.
                 "workspaceSettings": workspace_settings,
-                "availableApps": apps,
-                "installedApps": crate::app_installer::installed_wire(),
                 "openers": openers,
-                "appPresentations": app_presentations,
                 "experimentalWorktreesEnabled": experimental_worktrees_enabled,
                 "hostTintHue": host_tint_hue,
                 "hostDeviceKind": if cfg!(target_os = "linux") { "linux" } else { "unknown" },
@@ -499,26 +484,20 @@ pub fn wire_openers(state: &Value) -> Value {
     Value::Object(openers)
 }
 
+/// A file opener: `file:<type/subtype>` → `editor` or `system`. (Unpeel
+/// Apps used to add other resource kinds and `app:<id>` targets; both are
+/// retired and stored rows naming them are omitted from the wire.)
 fn valid_opener(selector: &str, opener: &str) -> bool {
-    let Some((resource_kind, media_type)) = crate::apps_mcp::parse_resource_selector(selector)
-    else {
+    let Some(media_type) = selector.strip_prefix("file:") else {
         return false;
     };
-    let catalog = crate::apps_mcp::catalog_apps();
-    let known = catalog
-        .iter()
-        .any(|app| crate::apps_mcp::catalog_app_handles(app, resource_kind, media_type));
-    if !known {
-        return false;
-    }
-    if matches!(opener, "editor" | "system") {
-        return resource_kind == "file";
-    }
-    let Some(app_id) = opener.strip_prefix("app:") else {
-        return false;
-    };
-    crate::apps_mcp::catalog_app(app_id)
-        .is_some_and(|app| crate::apps_mcp::catalog_app_handles(&app, resource_kind, media_type))
+    let mut parts = media_type.split('/');
+    let well_formed = matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(kind), Some(subtype), None) if !kind.is_empty() && !subtype.is_empty()
+    ) && media_type.len() <= 255
+        && !media_type.chars().any(char::is_whitespace);
+    well_formed && matches!(opener, "editor" | "system")
 }
 
 /// Shared Host semantics for `settings.openers.set`.
@@ -532,7 +511,7 @@ pub fn opener_response(body: &Value) -> (u16, Value) {
     if !valid_opener(selector, opener) {
         return (
             400,
-            json!({ "error": "opener must be an official App that declares this selector; editor/system are also valid for files" }),
+            json!({ "error": "selector must be file:<type/subtype> and opener editor or system" }),
         );
     }
     match crate::app_state::edit(|state| {
@@ -547,35 +526,6 @@ pub fn opener_response(body: &Value) -> (u16, Value) {
     }) {
         Ok(()) => (200, json!({ "ok": true })),
         Err(error) => (500, json!({ "error": error })),
-    }
-}
-
-/// Shared Host semantics for `apps.install`. The id is resolved only through
-/// the embedded allowlist; no caller-provided download or path is accepted.
-pub fn app_install_response(body: &Value) -> (u16, Value) {
-    let Some(app_id) = body
-        .get("appID")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return (400, json!({ "error": "appID must be a string" }));
-    };
-    if crate::apps_mcp::catalog_app(app_id).is_none() {
-        return (
-            404,
-            json!({ "error": format!("Unknown App id '{app_id}'.") }),
-        );
-    }
-    if crate::app_installer::release_target().is_none() {
-        return (
-            422,
-            json!({ "error": format!("Unpeel Apps publish no build for {}-{}", std::env::consts::OS, std::env::consts::ARCH) }),
-        );
-    }
-    match crate::app_installer::install(&crate::app_paths::unpeel_home(), app_id) {
-        Ok(path) => (200, json!({ "ok": true, "path": path })),
-        Err(error) => (502, json!({ "error": error })),
     }
 }
 
@@ -607,108 +557,6 @@ pub fn integration_install_response(body: &Value) -> (u16, Value) {
     match crate::integrations::install::install(runtime) {
         Ok(status) => (200, json!({ "ok": true, "integration": status })),
         Err(error) => (500, json!({ "error": error })),
-    }
-}
-
-/// User-initiated counterpart to MCP `apps.open`. Selection/install prompting
-/// stays in the Controller. Both paths share resolution and presentation
-/// state, but only this direct-user path may create or restart the companion.
-pub fn app_open_response(body: &Value, hook_port: Option<u16>) -> (u16, Value) {
-    let Some(caller_session_id) = body
-        .get("callerSessionID")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return (400, json!({ "error": "callerSessionID is required" }));
-    };
-    if let Err(error) = crate::app_presentations::validate_app_presentation_session_id(
-        "callerSessionID",
-        caller_session_id,
-    ) {
-        return (400, json!({ "error": error }));
-    }
-    let Some(app_id) = body
-        .get("appID")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return (400, json!({ "error": "appID is required" }));
-    };
-    let media_type = body
-        .get("mediaType")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let Some(resource) = body.get("resource").and_then(Value::as_object) else {
-        return (400, json!({ "error": "resource is required" }));
-    };
-    let Some(kind) = resource
-        .get("kind")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| crate::apps_mcp::valid_resource_kind(value))
-    else {
-        return (400, json!({ "error": "resource.kind is invalid" }));
-    };
-    if kind == "file" && media_type.is_none() {
-        return (
-            400,
-            json!({ "error": "mediaType is required for a file resource" }),
-        );
-    }
-    if !crate::apps_mcp::catalog_app(app_id)
-        .is_some_and(|app| crate::apps_mcp::catalog_app_handles(&app, kind, media_type))
-    {
-        return (
-            400,
-            json!({ "error": "appID does not declare a handler for this resource" }),
-        );
-    }
-    let Some(resource_id) = resource
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return (400, json!({ "error": "resource.id is required" }));
-    };
-    if matches!(kind, "file" | "folder" | "git.working-tree")
-        && !std::path::Path::new(resource_id).is_absolute()
-    {
-        return (
-            400,
-            json!({ "error": "path-backed resource.id must be an absolute Host path" }),
-        );
-    }
-
-    let mut request = crate::app_open::OpenAppRequest::panel(
-        caller_session_id,
-        app_id,
-        Some(crate::app_presentations::AppResourceRef {
-            kind: kind.to_string(),
-            id: resource_id.to_string(),
-        }),
-        media_type.map(str::to_string),
-    );
-    request.request_id = body
-        .get("requestID")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    match crate::app_open::open_app(&request, hook_port) {
-        Ok(result) => (
-            200,
-            json!({
-                "ok": true,
-                "app": { "id": result.app_id, "name": result.app_name },
-                "presentation": result.presentation.agent_receipt(),
-                "processState": result.process_state,
-            }),
-        ),
-        Err(error) => (422, json!({ "error": error })),
     }
 }
 
@@ -1114,14 +962,10 @@ fn workspace_nested_unit_number(
 /// Controller sees one behavior whichever transport carried the patch.
 pub fn workspace_settings_response(body: &Value) -> (u16, Value) {
     let error = |message: &str| json!({ "error": message });
-    let plugin_order = match crate::plugins::validate_order(body) {
-        Ok(order) => order,
-        Err(message) => return (400, error(&message)),
-    };
-    let plugin_patch = match crate::plugins::validate_patch(body) {
-        Ok(patch) => patch,
-        Err(message) => return (400, error(&message)),
-    };
+    // `pluginOrder` / `pluginActivation` are retired with Unpeel Apps: the
+    // command list is the saved preset array (see `agent_presets`). A
+    // released Controller only sends them when `settings.plugins.*` is
+    // advertised, which it no longer is; stray keys are ignored.
 
     // `autoStopArchiveMinutes` (retired) is deliberately not read: a released
     // Controller may still send it, and it must neither fail nor apply.
@@ -1298,9 +1142,7 @@ pub fn workspace_settings_response(body: &Value) -> (u16, Value) {
         }
     }
 
-    if plugin_order.is_none()
-        && plugin_patch.is_none()
-        && limit.is_none()
+    if limit.is_none()
         && browser.is_none()
         && mcp_write.is_none()
         && computer.is_none()
@@ -1317,12 +1159,6 @@ pub fn workspace_settings_response(body: &Value) -> (u16, Value) {
     }
 
     let outcome = crate::app_state::edit(|object| {
-        if let Some(order) = &plugin_order {
-            crate::plugins::apply_order(object, order);
-        }
-        if let Some((id, active)) = &plugin_patch {
-            crate::plugins::apply_activation(object, id, *active)?;
-        }
         if let Some(limit) = limit {
             object.insert("sidebar_stopped_limit".into(), limit.into());
         }
@@ -1414,6 +1250,7 @@ enum PresetApply {
         command: Option<String>,
         label: Option<String>,
         quick_launch: Option<bool>,
+        enabled: Option<bool>,
         sort_order: Option<usize>,
     },
     Remove {
@@ -1472,6 +1309,12 @@ pub fn preset_patch_response(body: &Value, wire_presets: &[Value]) -> (u16, Valu
         Some(Value::Bool(value)) => Some(*value),
         Some(_) => return (400, error("quickLaunch must be a boolean")),
     };
+    // `settings.presets.enabled`: turn a command on or off without removing it.
+    let enabled = match body.get("enabled") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => return (400, error("enabled must be a boolean")),
+    };
     let sort_order = match body.get("sortOrder") {
         None | Some(Value::Null) => None,
         Some(value) => match value.as_i64() {
@@ -1524,7 +1367,12 @@ pub fn preset_patch_response(body: &Value, wire_presets: &[Value]) -> (u16, Valu
         return (404, error("unknown preset"));
     }
     if removed {
-        if command.is_some() || label.is_some() || quick_launch.is_some() || sort_order.is_some() {
+        if command.is_some()
+            || label.is_some()
+            || quick_launch.is_some()
+            || enabled.is_some()
+            || sort_order.is_some()
+        {
             return (400, error("removed cannot be combined with other fields"));
         }
         if let Err(e) = apply_preset_patch(&PresetApply::Remove { id: preset_id }, wire_presets) {
@@ -1542,7 +1390,12 @@ pub fn preset_patch_response(body: &Value, wire_presets: &[Value]) -> (u16, Valu
         }
         ordered != visible_ids
     });
-    if command.is_none() && label.is_none() && quick_launch.is_none() && sort_order.is_none() {
+    if command.is_none()
+        && label.is_none()
+        && quick_launch.is_none()
+        && enabled.is_none()
+        && sort_order.is_none()
+    {
         return (200, json!({ "ok": true }));
     }
     let apply = PresetApply::Update {
@@ -1550,6 +1403,7 @@ pub fn preset_patch_response(body: &Value, wire_presets: &[Value]) -> (u16, Valu
         command,
         label,
         quick_launch,
+        enabled,
         sort_order,
     };
     if let Err(e) = apply_preset_patch(&apply, wire_presets) {
@@ -1558,56 +1412,8 @@ pub fn preset_patch_response(body: &Value, wire_presets: &[Value]) -> (u16, Valu
     (200, json!({ "ok": true }))
 }
 
-fn apply_preset_patch(patch: &PresetApply, wire_presets: &[Value]) -> Result<(), String> {
-    crate::app_state::edit(|object| {
-        let reorders = matches!(
-            patch,
-            PresetApply::Create {
-                sort_order: Some(_),
-                ..
-            } | PresetApply::Update {
-                sort_order: Some(_),
-                ..
-            }
-        );
-        if reorders {
-            crate::plugins::preserve_projected_defaults(object, wire_presets, None)?;
-            // sortOrder addresses the advertised list, which can now be
-            // grouped by plugin order. Align editable slots before moving a
-            // command; hidden legacy/project rows keep their file positions.
-            let ranks: HashMap<&str, usize> = wire_presets
-                .iter()
-                .filter(|row| row["projectID"].as_str().is_none())
-                .enumerate()
-                .filter_map(|(index, row)| row["id"].as_str().map(|id| (id, index)))
-                .collect();
-            if let Some(list) = object.get_mut("presets").and_then(Value::as_array_mut) {
-                let slots: Vec<usize> = list
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| {
-                        string_field(row, &["project_id", "projectID"]).is_none()
-                            && row["enabled"] != false
-                    })
-                    .map(|(index, _)| index)
-                    .collect();
-                let mut ordered: Vec<Value> =
-                    slots.iter().map(|index| list[*index].clone()).collect();
-                ordered.sort_by_key(|row| {
-                    ranks
-                        .get(row["id"].as_str().unwrap_or_default())
-                        .copied()
-                        .unwrap_or(usize::MAX)
-                });
-                for (slot, row) in slots.into_iter().zip(ordered) {
-                    list[slot] = row;
-                }
-            }
-        } else if let PresetApply::Create { command, .. } = patch {
-            crate::plugins::preserve_projected_defaults(object, wire_presets, Some(command))?;
-        }
-        apply_preset_patch_to(object, patch)
-    })
+fn apply_preset_patch(patch: &PresetApply, _wire_presets: &[Value]) -> Result<(), String> {
+    crate::app_state::edit(|object| apply_preset_patch_to(object, patch))
 }
 
 /// The pure mutation against the raw app-state object map, split out so
@@ -1616,9 +1422,6 @@ fn apply_preset_patch_to(
     object: &mut serde_json::Map<String, Value>,
     patch: &PresetApply,
 ) -> Result<(), String> {
-    if let PresetApply::Update { id, .. } = patch {
-        crate::plugins::materialize_default(object, id)?;
-    }
     let presets = object
         .entry("presets")
         .or_insert_with(|| Value::Array(Vec::new()));
@@ -1659,6 +1462,7 @@ fn apply_preset_patch_to(
             command,
             label,
             quick_launch,
+            enabled,
             sort_order,
         } => {
             {
@@ -1680,39 +1484,27 @@ fn apply_preset_patch_to(
                 if let Some(star) = quick_launch {
                     row.insert("quick_launch".into(), (*star).into());
                 }
+                if let Some(enabled) = enabled {
+                    row.insert("enabled".into(), (*enabled).into());
+                }
             }
             if let Some(index) = sort_order {
                 reorder_visible_preset(list, id, *index)?;
-            }
-            // Once customized, a generated command is an ordinary saved
-            // preset. Free its reserved id so changing the executable can
-            // still generate a fresh default for the original agent.
-            if id.starts_with(crate::plugins::AGENT_DEFAULT_PREFIX)
-                || id.starts_with(crate::plugins::APP_PRESET_PREFIX)
-            {
-                if let Some(row) = list
-                    .iter_mut()
-                    .find(|row| global(row) && row_id(row).as_deref() == Some(id))
-                {
-                    row["id"] = uuid::Uuid::new_v4().to_string().into();
-                }
             }
             Ok(())
         }
     }
 }
 
-/// Move one enabled preset to `index` among the enabled rows, leaving
-/// disabled legacy rows fixed in their file positions — the preset twin of
+/// Move one global command to `index` among the global rows (the advertised
+/// list, disabled commands included), leaving project-scoped legacy rows
+/// fixed in their file positions — the preset twin of
 /// `session_ops::set_project_sibling_order`'s slot assignment.
 fn reorder_visible_preset(list: &mut [Value], id: &str, index: usize) -> Result<(), String> {
-    let enabled = |row: &Value| row.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     let slots: Vec<usize> = list
         .iter()
         .enumerate()
-        .filter(|(_, row)| {
-            enabled(row) && string_field(row, &["project_id", "projectID"]).is_none()
-        })
+        .filter(|(_, row)| string_field(row, &["project_id", "projectID"]).is_none())
         .map(|(slot, _)| slot)
         .collect();
     let mut visible: Vec<Value> = slots.iter().map(|&slot| list[slot].clone()).collect();
@@ -1853,10 +1645,9 @@ fn presets(state: &Value) -> (Vec<Value>, Vec<HostCreatePreset>) {
         let Some(command) = string_field(value, &["command"]) else {
             continue;
         };
+        // Disabled commands stay listed (enabled: false) so a Controller can
+        // turn them back on; the create path refuses to launch them.
         let enabled = bool_field(value, &["enabled"]).unwrap_or(true);
-        if !enabled {
-            continue;
-        }
         let label = string_field(value, &["label"]).unwrap_or(command);
         let project_id = string_field(value, &["project_id", "projectID"]).map(str::to_owned);
         wire.push(json!({
@@ -1864,7 +1655,7 @@ fn presets(state: &Value) -> (Vec<Value>, Vec<HostCreatePreset>) {
             "label": label,
             "command": command,
             "projectID": project_id,
-            "enabled": true,
+            "enabled": enabled,
             "quickLaunch": bool_field(value, &["quick_launch", "quickLaunch"])
                 .unwrap_or(false),
             "isDefault": false,
@@ -1872,7 +1663,7 @@ fn presets(state: &Value) -> (Vec<Value>, Vec<HostCreatePreset>) {
         create.push(HostCreatePreset {
             id: id.to_owned(),
             command: command.to_owned(),
-            enabled: true,
+            enabled,
             project_id,
         });
     }
@@ -2071,23 +1862,7 @@ fn session_summary_with_menu_attention(
     if let Some(runtime_id) = active_runtime_id {
         value["activeRuntimeID"] = runtime_id.into();
     }
-    // Installed-App identity travels resolved: a Controller has no compiled
-    // catalog entry for a third-party App, so name and tint arrive as data.
-    // Additive; older Controllers ignore the keys. Never advertised after
-    // the PTY exits, mirroring `activeRuntimeID`.
     if running {
-        if let Some(app) = manifest.active_app.as_ref() {
-            value["activeAppID"] = app.id.clone().into();
-            value["activeAppName"] = app.name.clone().into();
-            if let Some(hex) = app
-                .tint
-                .as_deref()
-                .or(app.spinner_tint.as_deref())
-                .and_then(|tint| u32::from_str_radix(tint.strip_prefix('#')?, 16).ok())
-            {
-                value["activeAppTintHex"] = hex.into();
-            }
-        }
         // A phone currently owns this Session's PTY grid (`resize-desktop`).
         // Additive: a desktop Controller letterboxes its surface to the same
         // grid and offers "fit to desktop"; older Controllers ignore it.
@@ -2760,7 +2535,6 @@ mod tests {
                     argv: Some(vec!["claude".into()]),
                 }),
             }),
-            active_app: None,
             runtime_launch_generation: 1,
             runtime_launch_pending: false,
             runtime_launched_at: Some(1),
@@ -2891,14 +2665,8 @@ mod tests {
     }
 
     #[test]
-    fn session_summary_advertises_running_app_identity_as_data() {
-        let mut manifest = manifest_with_runtime(HostedSessionState::Running, "");
-        manifest.active_app = Some(session_host::ObservedAppIdentity {
-            id: "unpeel.app.design".into(),
-            name: "Unpeel Design".into(),
-            tint: Some("#8B5CF6".into()),
-            spinner_tint: None,
-        });
+    fn session_summary_advertises_cwd_and_latest_alert() {
+        let manifest = manifest_with_runtime(HostedSessionState::Running, "");
         let summary = session_summary(
             &manifest,
             "project-1",
@@ -2908,9 +2676,7 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(summary["activeAppID"], "unpeel.app.design");
-        assert_eq!(summary["activeAppName"], "Unpeel Design");
-        assert_eq!(summary["activeAppTintHex"], 0x8B5CF6);
+        assert!(summary.get("activeAppID").is_none());
         // The launch cwd travels additively so a Controller pane can resolve
         // cmd-clicked relative paths against it.
         assert_eq!(summary["cwd"], "/tmp");
@@ -3365,42 +3131,28 @@ mod tests {
     }
 
     #[test]
-    fn opener_projection_migrates_legacy_file_keys_and_keeps_typed_resources() {
+    fn opener_projection_migrates_legacy_file_keys_and_drops_app_targets() {
         let wire = wire_openers(&json!({
             "file_openers": {
                 "text/markdown": "app:unpeel.app.markdown",
                 "text/html": "system",
-                "text/unknown": "editor"
+                "text/plain": "editor",
+                "not a type": "editor"
             }
         }));
-        assert_eq!(wire["file:text/markdown"], "app:unpeel.app.markdown");
-        // Only media types some catalog App declares survive migration; since
-        // the Design App left the catalog (2026-09-07) text/html is as unknown
-        // as text/unknown.
-        assert!(wire.get("file:text/html").is_none());
-        assert!(wire.get("file:text/unknown").is_none());
+        assert!(wire.get("file:text/markdown").is_none());
+        assert_eq!(wire["file:text/html"], "system");
+        assert_eq!(wire["file:text/plain"], "editor");
+        assert!(wire.get("file:not a type").is_none());
 
         let typed = wire_openers(&json!({
             "openers": {
                 "resource:git.working-tree": "app:unpeel.app.diffs",
-                "resource:folder": "editor"
+                "resource:folder": "editor",
+                "file:image/png": "system"
             }
         }));
-        assert_eq!(typed["resource:git.working-tree"], "app:unpeel.app.diffs");
-        assert!(typed.get("resource:folder").is_none());
-    }
-
-    #[test]
-    fn app_install_rejects_bad_controller_input_without_a_fetch() {
-        let (missing_status, _) = app_install_response(&json!({}));
-        assert_eq!(missing_status, 400);
-
-        let (unknown_status, unknown_body) =
-            app_install_response(&json!({ "appID": "unpeel.app.unknown" }));
-        assert_eq!(unknown_status, 404);
-        assert!(unknown_body["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("Unknown App id")));
+        assert_eq!(typed, json!({ "file:image/png": "system" }));
     }
 
     /// Validation and no-op paths only — nothing here may touch shared
@@ -3423,6 +3175,7 @@ mod tests {
                 command: Some("claude --plan".into()),
                 label: None,
                 quick_launch: None,
+                enabled: None,
                 sort_order: Some(1),
             },
         )
@@ -3501,7 +3254,7 @@ mod tests {
     }
 
     #[test]
-    fn preset_patch_apply_mutates_the_flat_list_and_keeps_hidden_rows_fixed() {
+    fn preset_patch_apply_mutates_the_flat_list_including_disabled_rows() {
         let state = json!({
             "presets": [
                 { "id": "a", "label": "A", "command": "claude", "enabled": true, "quick_launch": false },
@@ -3519,6 +3272,7 @@ mod tests {
                 command: Some("claude --continue".into()),
                 label: Some("Continue".into()),
                 quick_launch: Some(true),
+                enabled: None,
                 sort_order: None,
             },
         )
@@ -3527,8 +3281,8 @@ mod tests {
         assert_eq!(object["presets"][0]["label"], "Continue");
         assert_eq!(object["presets"][0]["quick_launch"], true);
 
-        // Reorder: move "a" after "b" among the enabled rows; the disabled
-        // legacy row keeps its file slot (index 1).
+        // Reorder: disabled commands are listed too, so `sortOrder` counts
+        // every global row. Moving "a" to index 2 puts it last.
         apply_preset_patch_to(
             &mut object,
             &PresetApply::Update {
@@ -3536,7 +3290,8 @@ mod tests {
                 command: None,
                 label: None,
                 quick_launch: None,
-                sort_order: Some(1),
+                enabled: None,
+                sort_order: Some(2),
             },
         )
         .unwrap();
@@ -3546,7 +3301,23 @@ mod tests {
             .iter()
             .map(|row| row["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["b", "legacy", "a"]);
+        assert_eq!(ids, ["legacy", "b", "a"]);
+
+        // Turning a command back on is a plain field edit; its slot holds.
+        apply_preset_patch_to(
+            &mut object,
+            &PresetApply::Update {
+                id: "legacy".into(),
+                command: None,
+                label: None,
+                quick_launch: None,
+                enabled: Some(true),
+                sort_order: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(object["presets"][0]["id"], "legacy");
+        assert_eq!(object["presets"][0]["enabled"], true);
 
         // Create lands at the requested visible index and mints defaults.
         apply_preset_patch_to(
@@ -3583,6 +3354,7 @@ mod tests {
                 command: Some("x".into()),
                 label: None,
                 quick_launch: None,
+                enabled: None,
                 sort_order: None,
             },
         )

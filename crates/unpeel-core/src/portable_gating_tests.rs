@@ -153,9 +153,8 @@ fn portable_modules_never_reach_into_native_host_modules_ungated() {
     assert!(
         gates.get("controller_protocol") == Some(&Gate::Portable)
             && gates.get("remote_session_backend") == Some(&Gate::Portable)
-            && gates.get("app_resources") == Some(&Gate::Portable)
-            && gates.get("app_installer") == Some(&Gate::NativeHost)
-            && gates.get("apps_mcp") == Some(&Gate::NativeHost),
+            && gates.get("session_host") == Some(&Gate::NativeHost)
+            && gates.get("mcp_host") == Some(&Gate::NativeHost),
         "lib.rs module gating did not parse as expected: {gates:?}"
     );
 

@@ -333,7 +333,7 @@ fn advertised_name(snapshot: &SharedSnapshot) -> String {
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| {
-            crate::app_context::advertised_host_name(crate::overlay::load().as_ref())
+            crate::workspace_name::advertised_host_name(crate::overlay::load().as_ref())
         })
 }
 
@@ -1862,9 +1862,6 @@ fn handle_with_effects(
                 unpeel_core::controller_host::workspace_settings_response(&body_json(request));
             (status, body.to_string())
         }
-        ("GET", "/mobile/plugin-updates") => {
-            (200, unpeel_core::plugin_updates::request().to_string())
-        }
         ("GET", "/mobile/git-settings") => (200, unpeel_core::git_settings::read().to_string()),
         ("POST", "/mobile/git-settings") => {
             let (status, body) = unpeel_core::git_settings::write(&body_json(request));
@@ -1877,16 +1874,6 @@ fn handle_with_effects(
         ("POST", "/mobile/integrations/install") => {
             let (status, body) =
                 unpeel_core::controller_host::integration_install_response(&body_json(request));
-            (status, body.to_string())
-        }
-        ("POST", "/mobile/apps/install") => {
-            let (status, body) =
-                unpeel_core::controller_host::app_install_response(&body_json(request));
-            (status, body.to_string())
-        }
-        ("POST", "/mobile/apps/open") => {
-            let (status, body) =
-                unpeel_core::controller_host::app_open_response(&body_json(request), hook_port);
             (status, body.to_string())
         }
         ("POST", "/mobile/resize-desktop") => {

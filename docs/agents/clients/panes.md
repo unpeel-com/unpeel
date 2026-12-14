@@ -190,10 +190,10 @@ Host-side Sessions MCP does not own or expose the full Controller pane tree.
 There is no `panes`/`list_panes` action, Session-list `split_with`, inspect
 `split_role`, or pane mutation, and no Host protocol capability is required
 for panes. The narrow read-only exception is agent self-context:
-`sessions.current` and `apps.context` re-read this Host's own
+`sessions.current` re-reads this Host's own
 `windows["main"]["local"]` durable tree and return only the caller's direct
-left/right/up/down neighbors. Each neighbor is classified as terminal, agent,
-or Unpeel App and carries the ordinary Session id needed for an open read.
+left/right/up/down neighbors. Each neighbor is classified as terminal or
+agent and carries the ordinary Session id needed for an open read.
 They expose no pane ids, ratios, pixel geometry, focus, zoom, or transient
 visibility. A remote Controller's arrangement is not inferred from Host state;
 that needs an explicit future protocol projection. A Mac frontend serving
@@ -201,23 +201,10 @@ mobile bootstrap may expose only the sidebar projection for its `main`
 window and selected scope; the phone cannot read or mutate the private split
 tree or its geometry.
 
-Unpeel App panels use one deliberate semantic seam without weakening that
-boundary. `apps.open` records that an App instance is associated with its
-calling Session, a `panel` target, and a monotonic reveal revision. It does not
-record a side, ratio, focus, visibility, or pane id. Local native Controllers
-read the trusted binding, insert the companion on their own trailing/right
-edge, and retain a Controller-local receipt when the user detaches it. A repeated transport request cannot undo that dismissal; a new
-intentional open advances the revision and may reveal it again. The immediate
-`apps.open` receipt returns only the association and makes no layout claim.
-Once a Controller has projected the binding, `apps.context` can identify
-the companion Session only if it is one of the caller's direct durable
-neighbors, using the narrow self-context projection above. Native and headless
-Hosts publish the validated semantic envelope as additive bootstrap
-`appPresentations`, so scoped and remote Controllers render the same intent;
-exited companion Sessions are filtered before projection, and Controllers
-never infer bindings from commands, Session roles, or pane summaries. MCP may
-only attach/reveal an existing user-created App instance and cannot create or
-restart the companion Session.
+Unpeel App panels (`apps.open` semantic bindings and the bootstrap
+`appPresentations` projection) were removed with Unpeel Apps; the Host no
+longer records or publishes any panel binding, and Controllers ignore a
+leftover one.
 
 The phone still presents one terminal per screen. In its sidebar, a pane
 group's representative Session keeps the ordinary main row and the remaining

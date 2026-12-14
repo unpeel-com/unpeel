@@ -1,6 +1,6 @@
 //! MCP approval hub: when no app runs, the MCP host's port discovery finds
 //! the TUI's hook listener and POSTs its blocking approval requests here
-//! (`/mcp/approve-write|browser|computer|app-open`). Requests queue in this hub; the
+//! (`/mcp/approve-write|browser|computer`). Requests queue in this hub; the
 //! TUI renders the front of the queue as a y/n prompt and paired phones see
 //! it as `pendingApprovals` in bootstrap (answered via
 //! `/mobile/approvals/answer`) — first answer wins. Approvals persist into
@@ -193,24 +193,6 @@ pub fn persist_grant(kind: &str, caller: &str, target: Option<&str>) {
                     }
                 }
             }
-            "app-open" => {
-                let Some(app_id) = target else { return Ok(()) };
-                let map = root
-                    .entry("mcp_app_open_approvals")
-                    .or_insert_with(|| serde_json::json!({}));
-                if let Some(list) = map
-                    .as_object_mut()
-                    .map(|m| {
-                        m.entry(caller.to_string())
-                            .or_insert_with(|| serde_json::json!([]))
-                    })
-                    .and_then(|v| v.as_array_mut())
-                {
-                    if !list.iter().any(|v| v.as_str() == Some(app_id)) {
-                        list.push(app_id.into());
-                    }
-                }
-            }
             _ => {}
         }
         Ok(())
@@ -244,13 +226,6 @@ pub fn already_granted(kind: &str, caller: &str, target: Option<&str>) -> bool {
                 .and_then(|l| l.as_array())
                 .is_some_and(|l| l.iter().any(|v| v.as_str() == Some(caller)))
         }
-        "app-open" => target.is_some_and(|app_id| {
-            state
-                .get("mcp_app_open_approvals")
-                .and_then(|m| m.get(caller))
-                .and_then(|l| l.as_array())
-                .is_some_and(|l| l.iter().any(|v| v.as_str() == Some(app_id)))
-        }),
         _ => false,
     }
 }

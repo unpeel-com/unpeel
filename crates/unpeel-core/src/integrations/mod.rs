@@ -8,7 +8,6 @@ use crate::session_host::SessionHostLaunch;
 /// Absolute path of the `unpeel-host` that hosts a session, exported to every
 /// hosted child so Apps and scripts talk to the Host they run under.
 pub const HOST_BIN_ENV: &str = "UNPEEL_HOST_BIN";
-const APP_ACCENT_ENV: &str = "UNPEEL_APP_ACCENT";
 
 #[derive(Clone, Copy)]
 pub struct BuiltinPresetDefinition {
@@ -189,38 +188,9 @@ pub fn configure_host_command(
         shared::shell_quote(&trace_value),
     ));
 
-    // Installed Unpeel Apps live in the Host's own `apps/bin`, which no
-    // shell startup file knows about. Put it first in PATH — on the child
-    // process for blank terminals (rc files may reorder it but keep it) and
-    // through the prelude for command launches (which run after rc files) —
-    // so an App launched by name from the launch list, a script, or an agent
-    // resolves. The directory holds only App binaries, so it shadows nothing.
-    let apps_bin = crate::app_installer::install_dir(&home)
-        .to_string_lossy()
-        .to_string();
-    let inherited_path = cmd
-        .get_env("PATH")
-        .map(|value| value.to_string_lossy().to_string())
-        .or_else(|| std::env::var("PATH").ok())
-        .unwrap_or_default();
-    let child_path = if inherited_path.split(':').any(|dir| dir == apps_bin) {
-        inherited_path
-    } else if inherited_path.is_empty() {
-        apps_bin.clone()
-    } else {
-        format!("{apps_bin}:{inherited_path}")
-    };
-    cmd.env("PATH", &child_path);
-    shell_prelude.push(format!(
-        "export PATH={}:\"$PATH\"",
-        shared::shell_quote(&apps_bin),
-    ));
-
     // Every hosted child must reach THIS Host's own binary — never whatever
     // `unpeel-host` happens to sit on the user's PATH (a stale CLI install
-    // there answers with an older protocol). Unpeel Apps use it to spawn the
-    // unified MCP server for peer discovery and agent handoff, and the
-    // installed MCP shim (`integrations::install::mcp_shim_path`) prefers it
+    // there answers with an older protocol). The installed MCP shim (`integrations::install::mcp_shim_path`) prefers it
     // over the path recorded at install time.
     if let Ok(host_bin) = crate::session_host::resolve_current_executable() {
         let host_bin = host_bin.to_string_lossy().to_string();
@@ -229,21 +199,6 @@ pub fn configure_host_command(
             "export {HOST_BIN_ENV}={}",
             shared::shell_quote(&host_bin),
         ));
-    }
-
-    // Frontends resolve the most local applicable color before launch:
-    // project folder first, then workspace. Keep this an explicit hosted
-    // environment value and clear any inherited parent-session accent when
-    // the launch has none, so standalone/default styling remains honest.
-    if let Some(accent) = launch.app_accent.as_deref().and_then(normalize_app_accent) {
-        cmd.env(APP_ACCENT_ENV, &accent);
-        shell_prelude.push(format!(
-            "export {APP_ACCENT_ENV}={}",
-            shared::shell_quote(&accent),
-        ));
-    } else {
-        cmd.env_remove(APP_ACCENT_ENV);
-        shell_prelude.push(format!("unset {APP_ACCENT_ENV}"));
     }
 
     if let Some(port) = launch.hook_port {
@@ -264,15 +219,6 @@ pub fn configure_host_command(
     }
 
     Ok(())
-}
-
-fn normalize_app_accent(value: &str) -> Option<String> {
-    let value = value.trim();
-    let digits = value.strip_prefix('#').unwrap_or(value);
-    if digits.len() != 6 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(format!("#{}", digits.to_ascii_uppercase()))
 }
 
 /// Evidence that the agent this Session launches can actually reach the
@@ -539,34 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn hosted_app_accent_is_normalized_and_exported() {
-        let launch: SessionHostLaunch = serde_json::from_value(serde_json::json!({
-            "session": {
-                "id": "accent-session",
-                "project_id": "test-project",
-                "label": "test",
-                "command": "sh"
-            },
-            "cwd": "/tmp",
-            "dark_mode": true,
-            "app_accent": " 4ec3c9 "
-        }))
-        .expect("launch fixture");
-        let mut cmd = CommandBuilder::new("true");
-        let mut prelude = Vec::new();
-
-        configure_host_command(&launch, &mut cmd, &mut prelude).expect("configure");
-
-        assert_eq!(
-            cmd.get_env(APP_ACCENT_ENV),
-            Some(std::ffi::OsStr::new("#4EC3C9"))
-        );
-        assert!(prelude
-            .join("\n")
-            .contains("export UNPEEL_APP_ACCENT='#4EC3C9'"));
-    }
-
-    #[test]
     fn hookless_launch_keeps_mcp_identity_and_workspace_paths_without_parent_port() {
         let launch: SessionHostLaunch = serde_json::from_value(serde_json::json!({
             "session": {
@@ -581,7 +499,6 @@ mod tests {
         .expect("launch fixture");
         let mut cmd = CommandBuilder::new("true");
         cmd.env("UNPEEL_APP_PORT", "9999");
-        cmd.env(APP_ACCENT_ENV, "#D97757");
         let mut prelude = Vec::new();
 
         configure_host_command(&launch, &mut cmd, &mut prelude).expect("configure");
@@ -605,14 +522,8 @@ mod tests {
             Some(home.join("hooks").join("trace.log").as_os_str())
         );
         assert_eq!(cmd.get_env("UNPEEL_APP_PORT"), None);
-        assert_eq!(cmd.get_env(APP_ACCENT_ENV), None);
         let host_bin = crate::session_host::resolve_current_executable().expect("current exe");
         assert_eq!(cmd.get_env(HOST_BIN_ENV), Some(host_bin.as_os_str()));
-        let apps_bin = crate::app_installer::install_dir(&home)
-            .to_string_lossy()
-            .to_string();
-        let child_path = cmd.get_env("PATH").unwrap().to_string_lossy().to_string();
-        assert_eq!(child_path.split(':').next(), Some(apps_bin.as_str()));
 
         let exports = prelude.join("\n");
         assert!(exports.contains("UNPEEL_SESSION_ID='headless-session'"));
@@ -620,14 +531,9 @@ mod tests {
         assert!(exports.contains("UNPEEL_APP_PORT_REGISTRY_FILE="));
         assert!(exports.contains("UNPEEL_HOOK_TRACE_FILE="));
         assert!(exports.contains("unset UNPEEL_APP_PORT"));
-        assert!(exports.contains("unset UNPEEL_APP_ACCENT"));
         assert!(exports.contains(&format!(
             "export UNPEEL_HOST_BIN={}",
             shared::shell_quote(&host_bin.to_string_lossy())
-        )));
-        assert!(exports.contains(&format!(
-            "export PATH={}:\"$PATH\"",
-            shared::shell_quote(&apps_bin)
         )));
     }
 

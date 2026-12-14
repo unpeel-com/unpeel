@@ -407,31 +407,6 @@ fn match_process(process: &ForegroundProcess) -> Option<RuntimeMatch> {
             });
         }
     }
-    // Installed Unpeel Apps are consulted only after every built-in attempt
-    // has failed: built-in identity is reserved, and `app_runtime` already
-    // dropped colliding or shell/wrapper aliases at index build. An App match
-    // is identity/presentation data — it grants no Busy authority, installs
-    // no hooks, and never enables Resume Agent (its id matches no catalog
-    // runtime).
-    if let Some(app) = crate::app_runtime::app_for_executable(&process.name) {
-        return Some(RuntimeMatch {
-            runtime_id: app.app_id,
-            evidence_argv_len: process.argv.as_ref().map_or(0, |_| 1),
-            strength: MatchStrength::Direct,
-        });
-    }
-    if let Some(app) = process
-        .argv
-        .as_deref()
-        .and_then(|argv| argv.first())
-        .and_then(|arg| crate::app_runtime::app_for_executable(arg))
-    {
-        return Some(RuntimeMatch {
-            runtime_id: app.app_id,
-            evidence_argv_len: 1,
-            strength: MatchStrength::Direct,
-        });
-    }
     None
 }
 

@@ -1857,31 +1857,11 @@ fn rewrite_app_state_session_references(
         }
     }
 
-    // App launch approval is scoped to the calling Session and App id. App
-    // ids are not Session references, so only the map key follows lifecycle.
-    if let Some(approvals) = state
-        .get_mut("mcp_app_open_approvals")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        if let Some(apps) = approvals.remove(old_id) {
-            if let Some(new_id) = replacement_id {
-                approvals.insert(new_id.to_owned(), apps);
-            }
-            changed = true;
-        }
-    }
-
     for field in ["browser_approvals", "computer_approvals"] {
         if let Some(approvals) = state.get_mut(field) {
             changed |= rewrite_string_array(approvals, old_id, replacement_id);
         }
     }
-
-    changed |= crate::app_presentations::rewrite_app_presentation_session_references(
-        state,
-        old_id,
-        replacement_id,
-    )?;
 
     Ok(changed)
 }
@@ -1951,10 +1931,9 @@ fn validate_session_order_references_at(path: &std::path::Path) -> Result<(), St
 fn validate_shared_session_reference_files() -> Result<serde_json::Value, String> {
     let state =
         crate::app_state::load().map_err(|error| format!("read app-state.json: {error}"))?;
-    let root = state
-        .as_object()
-        .ok_or_else(|| "app-state.json is not an object".to_string())?;
-    crate::app_presentations::validate_app_presentation_state(root)?;
+    if !state.is_object() {
+        return Err("app-state.json is not an object".to_string());
+    }
     validate_session_order_references_at(&session_order_path())?;
     Ok(state)
 }
@@ -2156,7 +2135,6 @@ pub fn spawn_session(
         // A TUI/headless Host can set the same workspace accent contract as
         // the native frontend. Validation happens at the PTY environment
         // boundary; absence keeps hosted Apps on their standalone default.
-        app_accent: std::env::var("UNPEEL_APP_ACCENT").ok(),
         hook_port,
         execution_scope: crate::session_host::SessionExecutionScope::Local,
         initial_cols: Some(initial_cols.max(2)),
@@ -2894,10 +2872,6 @@ mod tests {
                 "caller": ["old", "other"],
                 "untouched": ["other"]
             },
-            "mcp_app_open_approvals": {
-                "old": ["unpeel.app.design"],
-                "other": ["unpeel.app.notes"]
-            },
             "browser_approvals": ["other", "old", {"future": "kept"}],
             "computer_approvals": ["old", "other"],
             "browser_access": {"old": "ask"},
@@ -2937,15 +2911,6 @@ mod tests {
             state["mcp_write_approvals"]["untouched"],
             serde_json::json!(["other"])
         );
-        assert!(state["mcp_app_open_approvals"].get("old").is_none());
-        assert_eq!(
-            state["mcp_app_open_approvals"]["new"],
-            serde_json::json!(["unpeel.app.design"])
-        );
-        assert_eq!(
-            state["mcp_app_open_approvals"]["other"],
-            serde_json::json!(["unpeel.app.notes"])
-        );
         assert_eq!(
             state["browser_approvals"],
             serde_json::json!(["other", "new", {"future": "kept"}])
@@ -2978,10 +2943,6 @@ mod tests {
                 "only_old_target": ["old"],
                 "mixed": ["old", "other"]
             },
-            "mcp_app_open_approvals": {
-                "old": ["unpeel.app.design"],
-                "other": ["unpeel.app.notes"]
-            },
             "browser_approvals": ["old", "other"],
             "computer_approvals": ["other", "old"],
             "future_root": {"old": "not a session-id field"}
@@ -3007,11 +2968,6 @@ mod tests {
         assert_eq!(
             state["mcp_write_approvals"]["mixed"],
             serde_json::json!(["other"])
-        );
-        assert!(state["mcp_app_open_approvals"].get("old").is_none());
-        assert_eq!(
-            state["mcp_app_open_approvals"]["other"],
-            serde_json::json!(["unpeel.app.notes"])
         );
         assert_eq!(state["browser_approvals"], serde_json::json!(["other"]));
         assert_eq!(state["computer_approvals"], serde_json::json!(["other"]));

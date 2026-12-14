@@ -127,7 +127,20 @@ def body(case):
         str(after.get("pinned_sessions")),
     )
     case.check("active tabs survive", after.get("active_tabs") == {"p": "s-legacy"})
-    case.check("presets survive", after.get("presets") == desktop_state["presets"])
+    # The one-time commands migration (Plugins/Apps removal) may append a
+    # saved `__agent_default__:<id>` row for each installed agent an older
+    # build showed as a generated default; older builds wrote those same
+    # rows themselves. The user's own rows must survive exactly, in order.
+    after_presets = after.get("presets") or []
+    kept = after_presets[: len(desktop_state["presets"])]
+    added = after_presets[len(desktop_state["presets"]):]
+    case.check(
+        "presets survive",
+        kept == desktop_state["presets"]
+        and all(str(row.get("id", "")).startswith("__agent_default__:") for row in added)
+        and after.get("commands_migrated") is True,
+        json.dumps(after_presets)[:400],
+    )
     case.check("the project list survives", after.get("projects") == desktop_state["projects"])
 
     # ── the CLI must be just as careful ──

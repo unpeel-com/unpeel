@@ -108,10 +108,9 @@ curl -fsSL https://unpeel.com/install.sh | sh
   which fetches `<channel>/cli/install.sh` from R2 per request (bounded
   60 s in-isolate cache, `served-assets.mjs`) and substitutes
   `__DEFAULT_CHANNEL__` / `__BASE_URL__` per request. The script's source is
-  `scripts/install.sh` in this repo; `bun run release:cli` uploads it (plus
-  `scripts/install-app.sh` and `protocol/app-registry.json`) per channel
-  after `latest.json`, so an installer fix ships with the next CLI publish.
-  The Worker keeps a deploy-time copy of all three as the fallback for a
+  `scripts/install.sh` in this repo; `bun run release:cli` uploads it per
+  channel after `latest.json`, so an installer fix ships with the next CLI
+  publish. The Worker keeps a deploy-time copy as the fallback for a
   channel that has not published them yet or an R2 failure
   (`x-unpeel-asset-source: r2|fallback` on the response). Tests:
   `scripts/release-installer.test.mjs`, `scripts/release-worker-assets.test.mjs`.
@@ -156,48 +155,12 @@ curl -fsSL https://unpeel.com/install.sh | sh
   builds and prints the uploads
   without publishing. Versioned keys are immutable at the CDN — bump the
   version rather than `--force`.
-- **Unpeel Apps** (design, usage, markdown) ship through one generalized
-  lane: `curl -fsSL https://unpeel.com/install/<app>/install.sh | sh`,
-  served from the single `scripts/install-app.sh` template (published per
-  channel like `install.sh`) with
-  the same substitutions, checksum-sidecar requirement, and install-dir
-  rules; each installs the single `unpeel-<app>` binary and writes
-  `~/.unpeel/<app>-install.json`. The app registry
-  (`protocol/app-registry.json`, embedded by `unpeel-core` and published per
-  channel by both `release:cli` and `release:app`) is the single source of truth:
-  one entry there registers the app for both the worker's wildcard
-  `/install/*` route (no per-app route patterns) and
-  `scripts/release-app.mjs`. Publishing:
-  `bun run release:app -- --app <app> --channel beta [--dry-run]` builds
-  the macos-universal binary from **`crates/apps/<app>`** (the first-party
-  Apps' own workspace; an App not yet moved in falls back to the sibling
-  checkout `~/Dev/unpeel-app-<app>`), lipos/ad-hoc signs/tars it, and uploads
-  versioned + `-latest` tarballs and sha256 sidecars under
-  `<channel>/<app>/`. Linux tarballs attach with `--linux-*` like the CLI.
-  For a multi-App release, pass `--skip-registry` for every App, verify all
-  uploaded archives/checksums, then upload the registry once. This prevents
-  advertising new versions while another App's artifacts are still missing.
-  `--skip-build --macos-universal <archive>` uploads an already verified Mac
-  archive alongside the Linux archives without rebuilding or repackaging it.
-  Hosts may install the same assets directly with
-  `unpeel apps install <unpeel.app.id>`; those managed copies live in
-  `~/.unpeel/apps/bin`, which precedes ordinary PATH discovery. **Versions:**
-  each registry entry carries the App's `version`; the installer records
-  what it installed in `~/.unpeel/apps/installed.json`, the Host publishes
-  `version`/`installedVersion`/`updateAvailable` on `availableApps`, and
-  Settings (Open resources, Agents, Plugins) offers **Update** while `unpeel
-  apps update [--check]` does it headless. A new App version therefore
-  needs the crate version AND the registry entry bumped in one commit
-  (`release:app` refuses a mismatch; a Rust test pins registry = crate for
-  Apps in `crates/apps`), and reaches Hosts with the next Unpeel release
-  that embeds that registry.
-  Interactive installs ask for confirmation and unattended user-owned
-  automation must pass `--yes`. A Host advertises `apps.install` only on a
-  platform for which the publisher defines a release target.
-  Publishing and serving are deliberately two explicit steps. Simpler than
-  release:cli by design: no latest.json manifest or provenance yet — add
-  them when apps get an update check. `release:design` remains an alias
-  for `release:app -- --app design`.
+- **Unpeel Apps were removed**, and with them `release:app`,
+  `scripts/release-app.mjs`, the `scripts/install-app.sh` template, and
+  `protocol/app-registry.json`. `release:cli` no longer uploads the App
+  installer or registry. Objects already published under `<channel>/<app>/`
+  and `<channel>/cli/install-app.sh` stay in R2 untouched; retiring the
+  Worker's `/install/<app>/` route happens in `unpeel-cloud:apps/releases`.
 - A preannouncement recovery that must keep the semantic version can use
   `--artifact-revision "$(git rev-parse --short=12 HEAD)"` with all three
   target archives. The 12 lowercase hex characters must match the clean
@@ -268,8 +231,8 @@ updates.
   humans. Same rules as `protocol/`: in the tar lists, in the required-entry
   check, ignored by `install.sh`.
 - **Every CLI archive ships `protocol/`** — all of `protocol/*` (capability
-  ledger, conformance fixtures, pane-layout operations, relay KAT vectors,
-  `app-registry.json`, the UI stream fixtures) verbatim next to the three
+  ledger, conformance fixtures, pane-layout operations, relay KAT vectors)
+  verbatim next to the three
   binaries, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, and `BUILD_PROVENANCE.json`.
   `release-cli.mjs` and `build-cli-linux.sh` add the directory to the tar,
   and the publisher's required-entry check
@@ -307,7 +270,6 @@ updates.
   the website before the app cut; deploy the website after.
 - **The release Worker's deploy-time fallbacks are vendored**, not imported
   from the tree: `unpeel-cloud:apps/releases/scripts/vendor-fallbacks.mjs` copies
-  `scripts/install.sh`, `scripts/install-app.sh`, and
-  `protocol/app-registry.json` from `--from <server checkout>` (default: this
+  `scripts/install.sh` from `--from <server checkout>` (default: this
   repo root) into `unpeel-cloud:apps/releases/vendored/` (gitignored); `release:updates:*`
   and `unpeel-cloud:apps/releases` `npm run deploy[:dry-run]` run it first.

@@ -595,8 +595,7 @@ private struct CollapsedNewSessionControl: View {
                         sourcePresetID: preset.command.isEmpty ? nil : preset.id
                     )
                 },
-                onManagePresets: { store.openSettings(tab: .agents) },
-                onManagePlugins: { store.openSettings(tab: .plugins) }
+                onManagePresets: { store.openSettings(tab: .agents) }
             )
         }
     }
@@ -646,7 +645,6 @@ struct TitlebarNewSessionMenu: View {
     let menuPresets: [Preset]
     let onLaunch: (Preset) -> Void
     let onManagePresets: () -> Void
-    var onManagePlugins: (() -> Void)? = nil
 
     @State private var hovering = false
 
@@ -655,8 +653,7 @@ struct TitlebarNewSessionMenu: View {
             newSessionMenuContent(
                 menuPresets: menuPresets,
                 onLaunch: onLaunch,
-                onManagePresets: onManagePresets,
-                onManagePlugins: onManagePlugins
+                onManagePresets: onManagePresets
             )
         } label: {
             // Thin plusIcon, not the heavier plusBold (matches the project-item

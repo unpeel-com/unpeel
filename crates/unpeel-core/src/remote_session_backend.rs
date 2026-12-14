@@ -67,10 +67,9 @@ const CREATE_CAPABILITY: &str = "session.create";
 const ORDER_SET_CAPABILITY: &str = "session.order.set";
 const PROJECT_ORGANIZATION_CAPABILITY: &str = "project.organization.set";
 const PRESETS_CAPABILITY: &str = "settings.presets.set";
+const PRESETS_ENABLED_CAPABILITY: &str = "settings.presets.enabled";
 const OPENERS_CAPABILITY: &str = "settings.openers.set";
 const WORKSPACE_SETTINGS_CAPABILITY: &str = "settings.workspace.set";
-const APPS_INSTALL_CAPABILITY: &str = "apps.install";
-const APPS_OPEN_CAPABILITY: &str = "apps.open";
 const INTEGRATIONS_INSTALL_CAPABILITY: &str = "integrations.install";
 const TRANSCRIPT_MARKDOWN_CAPABILITY: &str = "session.transcript.markdown";
 const METRICS_CAPABILITY: &str = "session.metrics.read";
@@ -93,11 +92,10 @@ pub const REMOTE_CAPABILITY_CREATE: &str = CREATE_CAPABILITY;
 pub const REMOTE_CAPABILITY_ORDER_SET: &str = ORDER_SET_CAPABILITY;
 pub const REMOTE_CAPABILITY_PROJECT_ORGANIZATION_SET: &str = PROJECT_ORGANIZATION_CAPABILITY;
 pub const REMOTE_CAPABILITY_PRESETS_SET: &str = PRESETS_CAPABILITY;
+pub const REMOTE_CAPABILITY_PRESETS_ENABLED: &str = PRESETS_ENABLED_CAPABILITY;
 pub const REMOTE_CAPABILITY_OPENERS_SET: &str = OPENERS_CAPABILITY;
 pub const REMOTE_CAPABILITY_WORKSPACE_SETTINGS_SET: &str = WORKSPACE_SETTINGS_CAPABILITY;
-pub const REMOTE_CAPABILITY_APPS_INSTALL: &str = APPS_INSTALL_CAPABILITY;
 pub const REMOTE_CAPABILITY_INTEGRATIONS_INSTALL: &str = INTEGRATIONS_INSTALL_CAPABILITY;
-pub const REMOTE_CAPABILITY_APPS_OPEN: &str = APPS_OPEN_CAPABILITY;
 pub const REMOTE_CAPABILITY_TRANSCRIPT_MARKDOWN: &str = TRANSCRIPT_MARKDOWN_CAPABILITY;
 pub const REMOTE_CAPABILITY_METRICS_READ: &str = METRICS_CAPABILITY;
 pub const REMOTE_CAPABILITY_PAIRING_INVITATION: &str = PAIRING_INVITATION_CAPABILITY;
@@ -116,9 +114,7 @@ const PROJECT_ORGANIZATION_PATH: &str = "/mobile/project-organization";
 const PRESETS_PATH: &str = "/mobile/presets";
 const OPENERS_PATH: &str = "/mobile/openers";
 const WORKSPACE_SETTINGS_PATH: &str = "/mobile/workspace-settings";
-const APPS_INSTALL_PATH: &str = "/mobile/apps/install";
 const INTEGRATIONS_INSTALL_PATH: &str = "/mobile/integrations/install";
-const APPS_OPEN_PATH: &str = "/mobile/apps/open";
 const TRANSCRIPT_MARKDOWN_PATH: &str = "/mobile/transcript-markdown";
 const METRICS_PATH: &str = "/mobile/metrics";
 const PAIRING_INVITATION_PATH: &str = "/mobile/pairing-invitation";
@@ -138,7 +134,7 @@ const DEFAULT_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(10);
 // relay latency into a generation-destroying timeout.
 const DEFAULT_OUTPUT_HEADROOM: Duration = Duration::from_secs(10);
 const DEFAULT_EFFECT_TIMEOUT: Duration = Duration::from_secs(10);
-const APP_INSTALL_EFFECT_TIMEOUT: Duration = Duration::from_secs(180);
+const INTEGRATION_INSTALL_EFFECT_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -255,27 +251,6 @@ pub struct RemoteSessionSummary {
         skip_serializing_if = "Option::is_none"
     )]
     pub active_runtime_id: Option<String>,
-    /// Host-resolved installed Unpeel App identity: the Controller cannot
-    /// know a third-party App's name/tint from a compiled catalog, so both
-    /// arrive as data. Absent on older Hosts and on non-App sessions.
-    #[serde(
-        default,
-        rename = "activeAppID",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub active_app_id: Option<String>,
-    #[serde(
-        default,
-        rename = "activeAppName",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub active_app_name: Option<String>,
-    #[serde(
-        default,
-        rename = "activeAppTintHex",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub active_app_tint_hex: Option<u32>,
     /// Host-owned latch between managed launch submission and either runtime
     /// observation or definitive wrapper completion. Absent on older Hosts.
     #[serde(default)]
@@ -368,44 +343,6 @@ pub struct RemotePaneGroupSummary {
     pub session_ids: Vec<String>,
 }
 
-/// One official App from the Host's embedded registry. `installed` is a live
-/// PATH projection; the remaining fields describe Apps that may be offered
-/// before installation without duplicating the catalog in a Controller.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteAppSummary {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub install_command: Option<String>,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub tint: Option<String>,
-    /// Registry-authored monochrome SVG mark (additive 2026-09-06).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub icon_svg: Option<String>,
-    /// Registry version, the Host's installed copy's version, and whether
-    /// the two differ (additive 2026-09-07).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub installed_version: Option<String>,
-    #[serde(default)]
-    pub update_available: bool,
-    pub command: String,
-    #[serde(default)]
-    pub media_types: Vec<String>,
-    #[serde(default)]
-    pub file_extensions: HashMap<String, String>,
-    #[serde(default)]
-    pub resource_kinds: Vec<String>,
-    #[serde(default)]
-    pub default_for: Vec<String>,
-    #[serde(default)]
-    pub installed: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteBootstrapSnapshot {
@@ -424,21 +361,9 @@ pub struct RemoteBootstrapSnapshot {
     /// Hosts.
     #[serde(default, rename = "workspaceSettings")]
     pub workspace_settings: Option<RemoteWorkspaceSettings>,
-    /// Additive (minor 15): the complete official catalog, including Apps not
-    /// installed on this Host yet.
-    #[serde(default)]
-    pub available_apps: Vec<RemoteAppSummary>,
-    /// Additive (minor 15): live installed subset, retained separately for
-    /// simple Controllers and compatibility with the original plan.
-    #[serde(default)]
-    pub installed_apps: Vec<RemoteAppSummary>,
-    /// Additive (minor 15): typed selector -> app/editor/system preference.
+    /// Additive (minor 15): `file:<type/subtype>` -> editor/system preference.
     #[serde(default)]
     pub openers: HashMap<String, String>,
-    /// Additive (minor 15): validated semantic App/pane bindings. Controllers
-    /// use the same envelope locally and remotely.
-    #[serde(default)]
-    pub app_presentations: Option<Value>,
     pub sessions: Vec<RemoteSessionSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_groups: Option<Vec<RemotePaneGroupSummary>>,
@@ -1060,8 +985,6 @@ impl RemoteProjectOrganizationPatch {
 /// whitelist before anything applies.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteWorkspaceSettingsPatch {
-    pub plugin_order: Option<Vec<String>>,
-    pub plugin_activation: Option<RemotePluginActivationPatch>,
     pub transcript_settings: Option<RemoteTranscriptSettingsUpdate>,
     pub appearance_settings: Option<RemoteAppearanceSettingsUpdate>,
     pub notification_settings: Option<RemoteNotificationSettingsUpdate>,
@@ -1082,42 +1005,14 @@ struct OpenerWire<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct AppInstallWire<'a> {
-    #[serde(rename = "appID")]
-    app_id: &'a str,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct IntegrationInstallWire<'a> {
     #[serde(rename = "runtimeID")]
     runtime_id: &'a str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct AppOpenResourceWire<'a> {
-    kind: &'a str,
-    id: &'a str,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AppOpenWire<'a> {
-    #[serde(rename = "callerSessionID")]
-    caller_session_id: &'a str,
-    #[serde(rename = "appID")]
-    app_id: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    media_type: Option<&'a str>,
-    resource: AppOpenResourceWire<'a>,
-    #[serde(rename = "requestID")]
-    request_id: &'a str,
-}
-
 impl RemoteWorkspaceSettingsPatch {
     fn is_empty(&self) -> bool {
-        self.plugin_order.is_none()
-            && self.plugin_activation.is_none()
-            && self.transcript_settings.is_none()
+        self.transcript_settings.is_none()
             && self.appearance_settings.is_none()
             && self.notification_settings.is_none()
             && self.experimental_settings.is_none()
@@ -1253,10 +1148,6 @@ pub struct RemoteExperimentalSettings {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteWorkspaceSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_order: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_activation: Option<HashMap<String, bool>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_agents: Option<Vec<RemoteAgentSummary>>,
     /// `~/.unpeel/bin/unpeel-mcp` on this Host: the one command every
     /// provider's MCP config points at.
@@ -1276,13 +1167,6 @@ pub struct RemoteWorkspaceSettings {
     pub computer_access: String,
     pub mcp_worktree_access: bool,
     pub mcp_auto_add_browser_screenshots: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemotePluginActivationPatch {
-    pub id: String,
-    pub active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1313,10 +1197,6 @@ pub struct RemoteAgentSummary {
 
 #[derive(Debug, Serialize)]
 struct WorkspaceSettingsWire<'a> {
-    #[serde(rename = "pluginOrder", skip_serializing_if = "Option::is_none")]
-    plugin_order: Option<&'a Vec<String>>,
-    #[serde(rename = "pluginActivation", skip_serializing_if = "Option::is_none")]
-    plugin_activation: Option<&'a RemotePluginActivationPatch>,
     #[serde(rename = "transcriptSettings", skip_serializing_if = "Option::is_none")]
     transcript_settings: Option<&'a RemoteTranscriptSettingsUpdate>,
     #[serde(rename = "appearanceSettings", skip_serializing_if = "Option::is_none")]
@@ -1367,6 +1247,8 @@ pub struct RemotePresetPatch {
     pub command: Option<String>,
     pub label: Option<String>,
     pub quick_launch: Option<bool>,
+    /// Turn the command on or off (`settings.presets.enabled`).
+    pub enabled: Option<bool>,
     pub sort_order: Option<i64>,
     pub removed: bool,
 }
@@ -1376,6 +1258,7 @@ impl RemotePresetPatch {
         self.command.is_none()
             && self.label.is_none()
             && self.quick_launch.is_none()
+            && self.enabled.is_none()
             && self.sort_order.is_none()
     }
 }
@@ -1390,6 +1273,8 @@ struct PresetPatchWire<'a> {
     label: Option<&'a str>,
     #[serde(rename = "quickLaunch", skip_serializing_if = "Option::is_none")]
     quick_launch: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
     #[serde(rename = "sortOrder", skip_serializing_if = "Option::is_none")]
     sort_order: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2246,6 +2131,9 @@ impl RemoteSessionBackend {
                     "removed cannot be combined with other fields",
                 ));
             }
+            if patch.enabled.is_some() && patch.preset_id.is_none() {
+                return Err(invalid_effect_input(OPERATION, "enabled requires a preset id"));
+            }
             if !patch.removed && patch.preset_id.is_some() && patch.edits_nothing() {
                 return Err(invalid_effect_input(OPERATION, "patch is empty"));
             }
@@ -2286,14 +2174,21 @@ impl RemoteSessionBackend {
                 command: patch.command.as_deref(),
                 label: patch.label.as_deref(),
                 quick_launch: patch.quick_launch,
+                enabled: patch.enabled,
                 sort_order: patch.sort_order,
                 removed: patch.removed.then_some(true),
             },
         )?;
+        // Older Hosts ignore an unknown `enabled`, so a toggle needs the
+        // capability that proves the Host applies it.
         self.inner.perform_effect(
             &effect_turn,
             OPERATION,
-            PRESETS_CAPABILITY,
+            if patch.enabled.is_some() {
+                PRESETS_ENABLED_CAPABILITY
+            } else {
+                PRESETS_CAPABILITY
+            },
             PRESETS_PATH,
             body,
         )
@@ -2386,8 +2281,6 @@ impl RemoteSessionBackend {
         let body = encode_effect_body(
             OPERATION,
             &WorkspaceSettingsWire {
-                plugin_order: patch.plugin_order.as_ref(),
-                plugin_activation: patch.plugin_activation.as_ref(),
                 transcript_settings: patch.transcript_settings.as_ref(),
                 appearance_settings: patch.appearance_settings.as_ref(),
                 notification_settings: patch.notification_settings.as_ref(),
@@ -2403,13 +2296,7 @@ impl RemoteSessionBackend {
         self.inner.perform_effect(
             &effect_turn,
             OPERATION,
-            if patch.plugin_order.is_some() {
-                "settings.plugins.order"
-            } else if patch.plugin_activation.is_some() {
-                "settings.plugins.set"
-            } else {
-                WORKSPACE_SETTINGS_CAPABILITY
-            },
+            WORKSPACE_SETTINGS_CAPABILITY,
             WORKSPACE_SETTINGS_PATH,
             body,
         )
@@ -2426,7 +2313,7 @@ impl RemoteSessionBackend {
         effect_preflight(OPERATION, || {
             if selector.is_empty()
                 || selector.len() > 228
-                || (!selector.starts_with("file:") && !selector.starts_with("resource:"))
+                || !selector.starts_with("file:")
                 || !selector.bytes().all(|byte| {
                     byte.is_ascii_alphanumeric()
                         || matches!(byte, b':' | b'/' | b'.' | b'+' | b'_' | b'-')
@@ -2434,7 +2321,7 @@ impl RemoteSessionBackend {
             {
                 return Err(invalid_effect_input(OPERATION, "invalid opener selector"));
             }
-            if !matches!(opener, "editor" | "system") && !opener.starts_with("app:unpeel.app.") {
+            if !matches!(opener, "editor" | "system") {
                 return Err(invalid_effect_input(OPERATION, "invalid opener"));
             }
             Ok(())
@@ -2446,33 +2333,6 @@ impl RemoteSessionBackend {
             OPENERS_CAPABILITY,
             OPENERS_PATH,
             body,
-        )
-    }
-
-    /// Install an official App on the Host. The Host resolves the id through
-    /// its own embedded allowlist and chooses the platform artifact.
-    pub fn install_app(&self, app_id: &str) -> Result<RemoteEffectReceipt, RemoteEffectFailure> {
-        const OPERATION: &str = "App install";
-        let effect_turn = self.inner.begin_effect();
-        effect_preflight(OPERATION, || {
-            if app_id.is_empty()
-                || app_id.len() > 128
-                || !app_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-            {
-                return Err(invalid_effect_input(OPERATION, "invalid App id"));
-            }
-            Ok(())
-        })?;
-        let body = encode_effect_body(OPERATION, &AppInstallWire { app_id })?;
-        self.inner.perform_effect_with_timeout(
-            &effect_turn,
-            OPERATION,
-            APPS_INSTALL_CAPABILITY,
-            APPS_INSTALL_PATH,
-            body,
-            APP_INSTALL_EFFECT_TIMEOUT,
         )
     }
 
@@ -2503,104 +2363,10 @@ impl RemoteSessionBackend {
             INTEGRATIONS_INSTALL_CAPABILITY,
             INTEGRATIONS_INSTALL_PATH,
             body,
-            APP_INSTALL_EFFECT_TIMEOUT,
+            INTEGRATION_INSTALL_EFFECT_TIMEOUT,
         )
     }
 
-    /// Open an installed App for one typed resource. This user-initiated
-    /// Controller entry may create/restart the semantic companion; MCP can
-    /// only attach to one that already exists. The resulting pane arrives
-    /// through bootstrap's `appPresentations` projection.
-    pub fn open_app(
-        &self,
-        caller_session_id: &str,
-        app_id: &str,
-        resource_kind: &str,
-        media_type: Option<&str>,
-        resource_id: &str,
-        request_id: &str,
-    ) -> Result<RemoteEffectReceipt, RemoteEffectFailure> {
-        const OPERATION: &str = "App open";
-        let effect_turn = self.inner.begin_effect();
-        effect_preflight(OPERATION, || {
-            for (name, value) in [
-                ("caller Session id", caller_session_id),
-                ("App id", app_id),
-                ("request id", request_id),
-            ] {
-                if value.is_empty()
-                    || value.len() > 256
-                    || value.contains('\0')
-                    || !value.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-                    })
-                {
-                    return Err(invalid_effect_input(OPERATION, format!("invalid {name}")));
-                }
-            }
-            if !crate::app_resources::valid_resource_kind(resource_kind) {
-                return Err(invalid_effect_input(OPERATION, "invalid resource kind"));
-            }
-            match media_type {
-                Some(media_type)
-                    if media_type.is_empty()
-                        || media_type.len() > 128
-                        || !media_type.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric()
-                                || matches!(byte, b'/' | b'.' | b'+' | b'-')
-                        }) =>
-                {
-                    return Err(invalid_effect_input(OPERATION, "invalid media type"));
-                }
-                None if resource_kind == "file" => {
-                    return Err(invalid_effect_input(
-                        OPERATION,
-                        "file resources require a media type",
-                    ));
-                }
-                Some(_) if resource_kind != "file" => {
-                    return Err(invalid_effect_input(
-                        OPERATION,
-                        "media type is valid only for file resources",
-                    ));
-                }
-                _ => {}
-            }
-            if resource_id.is_empty() || resource_id.len() > 4 * 1024 || resource_id.contains('\0')
-            {
-                return Err(invalid_effect_input(OPERATION, "invalid resource id"));
-            }
-            if matches!(resource_kind, "file" | "folder" | "git.working-tree")
-                && !std::path::Path::new(resource_id).is_absolute()
-            {
-                return Err(invalid_effect_input(
-                    OPERATION,
-                    "path-backed resources require an absolute Host path",
-                ));
-            }
-            Ok(())
-        })?;
-        let body = encode_effect_body(
-            OPERATION,
-            &AppOpenWire {
-                caller_session_id,
-                app_id,
-                media_type,
-                resource: AppOpenResourceWire {
-                    kind: resource_kind,
-                    id: resource_id,
-                },
-                request_id,
-            },
-        )?;
-        self.inner.perform_effect(
-            &effect_turn,
-            OPERATION,
-            APPS_OPEN_CAPABILITY,
-            APPS_OPEN_PATH,
-            body,
-        )
-    }
 
     /// Create a Session on the Host (`session.create`). Session creation is
     /// user-initiated from Controller UI; this method is that path. Exactly
@@ -3003,21 +2769,6 @@ impl RemoteSessionBackend {
             "/mobile/git-settings",
             encode_effect_body("Git settings", body)?,
         )
-    }
-
-    /// Lazy Host-owned update checks; this read returns cached/pending results
-    /// immediately and never runs an installer.
-    pub fn read_plugin_updates(&self) -> Result<Value, RemoteSessionBackendError> {
-        let body = self.inner.perform_read(
-            "plugin updates",
-            "settings.plugins.updates.read",
-            "/mobile/plugin-updates",
-            &[],
-        )?;
-        serde_json::from_slice(&body).map_err(|error| RemoteSessionBackendError::InvalidResponse {
-            operation: "plugin updates",
-            message: error.to_string(),
-        })
     }
 
     pub fn disconnect(&self) {
@@ -4853,7 +4604,7 @@ mod tests {
     }
 
     #[test]
-    fn app_effects_use_shared_host_contracts_and_install_timeout() {
+    fn opener_effect_uses_the_shared_host_contract() {
         let connection = ScriptedConnection::new();
         let generation = connection.generation(1);
         add_bootstrap(
@@ -4862,84 +4613,33 @@ mod tests {
             bootstrap_json(
                 Some("host-1"),
                 HOST_PROTOCOL_MAJOR,
-                Some(&[
-                    BOOTSTRAP_CAPABILITY,
-                    OPENERS_CAPABILITY,
-                    APPS_INSTALL_CAPABILITY,
-                    APPS_OPEN_CAPABILITY,
-                ]),
+                Some(&[BOOTSTRAP_CAPABILITY, OPENERS_CAPABILITY]),
             ),
         );
-        for (path, body) in [
-            (
-                OPENERS_PATH,
-                json!({
-                    "selector": "file:text/markdown",
-                    "opener": "app:unpeel.app.markdown",
-                }),
-            ),
-            (APPS_INSTALL_PATH, json!({ "appID": "unpeel.app.markdown" })),
-            (
-                APPS_OPEN_PATH,
-                json!({
-                    "callerSessionID": "s1",
-                    "appID": "unpeel.app.markdown",
-                    "mediaType": "text/markdown",
-                    "resource": {
-                        "kind": "file",
-                        "id": "/tmp/hello world.md",
-                    },
-                    "requestID": "open-1",
-                }),
-            ),
-        ] {
-            connection.push(reply_step(
-                expected_effect(generation, path, body),
+        connection.push(reply_step(
+            expected_effect(
                 generation,
-                200,
-                br#"{"ok":true}"#.to_vec(),
-            ));
-        }
+                OPENERS_PATH,
+                json!({ "selector": "file:text/markdown", "opener": "editor" }),
+            ),
+            generation,
+            200,
+            br#"{"ok":true}"#.to_vec(),
+        ));
         let backend = RemoteSessionBackend::new(connection.clone());
         backend.bootstrap().unwrap();
 
         assert_eq!(
             backend
-                .set_opener("file:text/markdown", "app:unpeel.app.markdown")
+                .set_opener("file:text/markdown", "editor")
                 .unwrap()
                 .request_id(),
             2
         );
-        assert_eq!(
-            backend
-                .install_app("unpeel.app.markdown")
-                .unwrap()
-                .request_id(),
-            3
-        );
-        assert_eq!(
-            backend
-                .open_app(
-                    "s1",
-                    "unpeel.app.markdown",
-                    "file",
-                    Some("text/markdown"),
-                    "/tmp/hello world.md",
-                    "open-1",
-                )
-                .unwrap()
-                .request_id(),
-            4
-        );
         assert_eq!(connection.remaining(), 0);
         assert_eq!(
             connection.timeouts(),
-            vec![
-                DEFAULT_BOOTSTRAP_TIMEOUT,
-                DEFAULT_EFFECT_TIMEOUT,
-                APP_INSTALL_EFFECT_TIMEOUT,
-                DEFAULT_EFFECT_TIMEOUT,
-            ]
+            vec![DEFAULT_BOOTSTRAP_TIMEOUT, DEFAULT_EFFECT_TIMEOUT]
         );
     }
 
@@ -6787,18 +6487,16 @@ mod tests {
     ];
 
     #[test]
-    fn plugin_inventory_survives_the_controller_bridge_and_activation_uses_the_bound_host() {
+    fn agent_inventory_survives_the_controller_bridge() {
         let connection = ScriptedConnection::new();
         let generation = connection.generation(1);
         let mut bootstrap = bootstrap_json(
             Some("host-1"),
             HOST_PROTOCOL_MAJOR,
-            Some(&[
-                BOOTSTRAP_CAPABILITY,
-                OUTPUT_CAPABILITY,
-                "settings.plugins.set",
-            ]),
+            Some(&[BOOTSTRAP_CAPABILITY, OUTPUT_CAPABILITY]),
         );
+        // An older Host still sends the retired plugin and App fields; they
+        // decode away without failing bootstrap.
         bootstrap["workspaceSettings"] = json!({
             "autoStopArchiveMinutes":120, "sidebarStoppedLimit":5,
             "browserDefaultAccess":"on", "mcpNonchildWriteAccess":"ask", "computerAccess":"ask",
@@ -6808,29 +6506,13 @@ mod tests {
                 "installed":true,"websiteURL":"https://openai.com/codex"}]
         });
         bootstrap["availableApps"] = json!([{"id":"unpeel.app.markdown", "name":"Markdown",
-            "command":"unpeel-markdown", "installCommand":"/remote/bin/unpeel apps install unpeel.app.markdown --yes"}]);
+            "command":"unpeel-markdown"}]);
         add_bootstrap(&connection, generation, bootstrap);
-        connection.push(reply_step(
-            expected_effect(
-                generation,
-                WORKSPACE_SETTINGS_PATH,
-                json!({"pluginActivation":{"id":"com.openai.codex","active":true}}),
-            ),
-            generation,
-            200,
-            br#"{"ok":true}"#.to_vec(),
-        ));
         let backend = RemoteSessionBackend::new(connection.clone());
         let snapshot = backend.bootstrap().unwrap();
         let wire = serde_json::to_value(&snapshot.snapshot).unwrap();
-        assert_eq!(
-            wire["availableApps"][0]["installCommand"],
-            "/remote/bin/unpeel apps install unpeel.app.markdown --yes"
-        );
-        assert_eq!(
-            wire["workspaceSettings"]["pluginActivation"]["com.openai.codex"],
-            false
-        );
+        assert!(wire.get("availableApps").is_none());
+        assert!(wire["workspaceSettings"].get("pluginActivation").is_none());
         assert_eq!(
             wire["workspaceSettings"]["availableAgents"][0]["installed"],
             true
@@ -6839,15 +6521,6 @@ mod tests {
             wire["workspaceSettings"]["availableAgents"][0]["websiteURL"],
             "https://openai.com/codex"
         );
-        backend
-            .set_workspace_settings(&RemoteWorkspaceSettingsPatch {
-                plugin_activation: Some(RemotePluginActivationPatch {
-                    id: "com.openai.codex".into(),
-                    active: true,
-                }),
-                ..Default::default()
-            })
-            .unwrap();
         assert_eq!(connection.remaining(), 0);
     }
 
@@ -7468,44 +7141,6 @@ mod tests {
                     Err(RemoteSessionBackendError::MissingCapability(_))
                 ));
                 assert!(backend.set_git_settings(&action).is_err());
-                assert_eq!(connection.calls().len(), 1);
-            }
-            assert_eq!(connection.remaining(), 0);
-        }
-    }
-
-    #[test]
-    fn plugin_update_read_preserves_host_results_and_requires_its_capability() {
-        for supported in [false, true] {
-            let connection = ScriptedConnection::new();
-            let generation = connection.generation(1);
-            let mut capabilities = vec![BOOTSTRAP_CAPABILITY];
-            if supported {
-                capabilities.push("settings.plugins.updates.read");
-            }
-            add_bootstrap(
-                &connection,
-                generation,
-                bootstrap_json(Some("host-1"), HOST_PROTOCOL_MAJOR, Some(&capabilities)),
-            );
-            let response = json!({"checking":false,"items":[{"id":"remote-app","state":"available","installedVersion":"1.0.0","latestVersion":"1.1.0","updateAvailable":true}]});
-            if supported {
-                connection.push(reply_step(
-                    expected_read(generation, "/mobile/plugin-updates", vec![]),
-                    generation,
-                    200,
-                    serde_json::to_vec(&response).unwrap(),
-                ));
-            }
-            let backend = RemoteSessionBackend::new(connection.clone());
-            backend.bootstrap().unwrap();
-            if supported {
-                assert_eq!(backend.read_plugin_updates().unwrap(), response);
-            } else {
-                assert!(matches!(
-                    backend.read_plugin_updates(),
-                    Err(RemoteSessionBackendError::MissingCapability(_))
-                ));
                 assert_eq!(connection.calls().len(), 1);
             }
             assert_eq!(connection.remaining(), 0);

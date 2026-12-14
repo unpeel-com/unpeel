@@ -47,25 +47,10 @@ pub fn lifecycle(command: &str) -> Option<&'static RuntimeLifecycle> {
     local_runtime_for_command(command).map(|runtime| &runtime.lifecycle)
 }
 
-/// Installed-App display fallback: a locally installed App's `[display]`
-/// tint colors its command everywhere the catalog would color a built-in.
-/// Built-ins win — `app_runtime` never indexes a reserved alias — and this
-/// is presentation data only.
-fn app_tint_for_command(command: &str, spinner: bool) -> Option<u32> {
-    let app = unpeel_core::app_runtime::app_for_launch_command(command)?;
-    let hex = if spinner {
-        app.spinner_tint.or(app.tint)
-    } else {
-        app.tint
-    }?;
-    parse_hex_color(&hex)
-}
-
 pub fn tint_hex(command: &str) -> Option<u32> {
     runtime_for_command(command)
         .and_then(|runtime| runtime.display.tint.as_deref())
         .and_then(parse_hex_color)
-        .or_else(|| app_tint_for_command(command, false))
 }
 
 pub fn spinner_tint_hex(command: &str) -> Option<u32> {
@@ -78,7 +63,6 @@ pub fn spinner_tint_hex(command: &str) -> Option<u32> {
                 .or(runtime.display.tint.as_deref())
                 .and_then(parse_hex_color)
         })
-        .or_else(|| app_tint_for_command(command, true))
 }
 
 pub fn tint_rgb(command: &str) -> Option<(u8, u8, u8)> {

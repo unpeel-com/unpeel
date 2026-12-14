@@ -67,12 +67,11 @@ const SESSION_HEARTBEAT_STALE_MS: u64 = 180_000;
 /// select-menu prompt. Fast enough that the attention badge feels immediate,
 /// cheap enough to run per live session (a substring scan of the viewport).
 const SESSION_MENU_SCAN_INTERVAL_MS: u64 = 500;
-/// `app-title.json` stat cadence: a retitle should land in the sidebar
-/// within a frame or two, and a stat costs nothing.
-const APP_TITLE_SCAN_INTERVAL_MS: u64 = 100;
 /// Foreground jobs change on user commands, so live runtime identity needs a
 /// tighter cadence than the heartbeat while remaining cheap per hosted PTY.
 const SESSION_RUNTIME_SCAN_INTERVAL_MS: u64 = 300;
+/// Longest agent-reported terminal title folded into a Session label.
+const TERMINAL_TITLE_CAP_CHARS: usize = 80;
 /// Keep a recognized agent through short-lived foreground tool subprocesses
 /// and transient process-enumeration misses. Returning to the owned shell is
 /// definitive and clears immediately; other misses need this confirmation.
@@ -140,12 +139,6 @@ pub struct SessionHostLaunch {
     pub session: SessionInfo,
     pub cwd: String,
     pub dark_mode: Option<bool>,
-    /// Optional `#RRGGBB` accent resolved by the launching frontend. Native
-    /// uses the Session project's folder color, then its workspace App color.
-    /// Headless/TUI launches may forward the same Host-level environment
-    /// contract. Missing preserves each standalone App's own palette.
-    #[serde(default)]
-    pub app_accent: Option<String>,
     pub hook_port: Option<u16>,
     /// A Controller in remote scope must never create local session artifacts
     /// or install local provider hooks. Missing on legacy launch files means
@@ -196,32 +189,6 @@ fn default_mcp_enabled() -> bool {
 pub struct HostedSessionRuntime {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_observation: Option<ActiveRuntimeObservation>,
-}
-
-/// Manifest projection of an installed App's runtime identity
-/// (`crate::app_runtime`). Display fields are the Host's resolved catalog
-/// copy: a catalog update lands on the next observation write, and an
-/// uninstalled binary simply stops resolving.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObservedAppIdentity {
-    pub id: String,
-    pub name: String,
-    /// `#RRGGBB`, validated when the central catalog is read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tint: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spinner_tint: Option<String>,
-}
-
-impl From<crate::app_runtime::AppRuntimeIdentity> for ObservedAppIdentity {
-    fn from(identity: crate::app_runtime::AppRuntimeIdentity) -> Self {
-        Self {
-            id: identity.app_id.to_string(),
-            name: identity.name,
-            tint: identity.tint,
-            spinner_tint: identity.spinner_tint,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -286,18 +253,6 @@ pub struct HostedSessionManifest {
     /// rewrites `session.command` or grants launch/resume capabilities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<HostedSessionRuntime>,
-    /// Installed Unpeel App identity for this session, Host-resolved so
-    /// clients render App branding (name, tint, `kind: app`) as data without
-    /// a compiled catalog entry. Stamped at spawn when the launch command is
-    /// an installed App's binary, then maintained by foreground observation
-    /// (an App id in `runtime.current_observation` resolves here; a built-in
-    /// runtime or a proven return to the shell clears it). Identity and
-    /// presentation only: it grants no Busy authority — an App's
-    /// busy/idle/attention comes from its own lifecycle reporting through the
-    /// hook port — and never enables launch/resume verbs. Legacy manifests
-    /// predate the field and default to none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_app: Option<ObservedAppIdentity>,
     /// Monotonic generation of the stable runtime launch inside this hosted
     /// PTY. Direct provider sessions begin at one; blank terminals remain at
     /// zero. An in-place agent restart advances this only after the relaunch
@@ -3393,8 +3348,8 @@ impl OscTitleScanner {
             return None;
         }
         self.last_title = Some(text.clone());
-        Some(if text.chars().count() > APP_TITLE_CAP_CHARS {
-            let cut: String = text.chars().take(APP_TITLE_CAP_CHARS - 1).collect();
+        Some(if text.chars().count() > TERMINAL_TITLE_CAP_CHARS {
+            let cut: String = text.chars().take(TERMINAL_TITLE_CAP_CHARS - 1).collect();
             format!("{cut}…")
         } else {
             text
@@ -4374,88 +4329,6 @@ fn apply_agent_terminal_title(session_id: &str, title: &str) -> bool {
     if applied.get() {
         crate::state_bus::announce(crate::state_bus::Change::SessionMarkers, None);
     }
-    false
-}
-
-/// App-reported session title: the `app-title.json` marker an App writes
-/// beside `status.json` to say what it is currently showing ("hero.md",
-/// a picked note, a design folder). The Host folds it into the manifest
-/// label like an auto-title — declared by the App, never guessed from the
-/// screen — and unlike the one-shot prompt auto-title it keeps following
-/// the marker, so returning to a picker and opening another document
-/// retitles the session. A user's custom title always wins and permanently
-/// stops applications; an empty or removed marker leaves the last label.
-const APP_TITLE_MARKER: &str = "app-title.json";
-const APP_TITLE_CAP_BYTES: u64 = 4 * 1024;
-const APP_TITLE_CAP_CHARS: usize = 80;
-
-fn read_app_title_marker(dir: &Path) -> Option<String> {
-    let path = dir.join(APP_TITLE_MARKER);
-    if fs::metadata(&path).ok()?.len() > APP_TITLE_CAP_BYTES {
-        return None;
-    }
-    let raw = fs::read(&path).ok()?;
-    let text = serde_json::from_slice::<serde_json::Value>(&raw)
-        .ok()?
-        .get("text")?
-        .as_str()?
-        .trim()
-        .replace(['\n', '\r'], " ");
-    if text.is_empty() {
-        return None;
-    }
-    Some(if text.chars().count() > APP_TITLE_CAP_CHARS {
-        let cut: String = text.chars().take(APP_TITLE_CAP_CHARS - 1).collect();
-        format!("{cut}…")
-    } else {
-        text
-    })
-}
-
-/// App-reported live context: the `app-context.json` marker an App writes
-/// beside `app-title.json` to publish what it is currently showing or has
-/// selected — a file plus line span, a heading, a view — in a structured,
-/// app-defined shape (`{"app": id, "context": {...}, "updated_at": ms}`).
-/// Unlike the title it is never folded into Host state: MCP pane-context
-/// queries read it fresh per call and surface it verbatim on the Session's
-/// neighbor entry, so selection-frequency updates cost no manifest churn or
-/// state-bus pings. It is app-authored data, never instructions; the App's
-/// skill documents its schema, and it is only exposed while the pane is
-/// currently branded as an App, so a marker left behind by an exited App
-/// never speaks for the shell that remains.
-const APP_CONTEXT_MARKER: &str = "app-context.json";
-const APP_CONTEXT_CAP_BYTES: u64 = 16 * 1024;
-
-pub fn read_app_context_marker(session_id: &str) -> Option<serde_json::Value> {
-    let path = session_dir(session_id).join(APP_CONTEXT_MARKER);
-    if fs::metadata(&path).ok()?.len() > APP_CONTEXT_CAP_BYTES {
-        return None;
-    }
-    let raw = fs::read(&path).ok()?;
-    let value = serde_json::from_slice::<serde_json::Value>(&raw).ok()?;
-    value.is_object().then_some(value)
-}
-
-/// Apply an App-reported title to the manifest label. Returns `true` when
-/// titling is permanently settled for this session (user custom title), so
-/// the caller can stop watching the marker.
-pub fn apply_app_title(session_id: &str, title: &str) -> bool {
-    let Some(manifest) = load_manifest(session_id) else {
-        return false;
-    };
-    if manifest.session.custom_title {
-        return true;
-    }
-    if manifest.session.label == title {
-        return false;
-    }
-    let title = title.to_string();
-    let _ = update_manifest_session(session_id, |manifest| {
-        // Re-check under the manifest lock; a rename may have landed since.
-        if !manifest.session.custom_title {
-            manifest.session.label = title.clone();
-        }
-    });
     false
 }
 
@@ -5758,16 +5631,6 @@ pub(crate) fn build_session_timer_jobs(inputs: SessionJobInputs) -> Vec<HostTime
                                 manifest.runtime_launch_pending = false;
                             }
                             if let Some(next) = next.as_ref() {
-                                // App identity follows the same evidence: an
-                                // observed App id resolves to its installed
-                                // manifest, a built-in runtime or a proven
-                                // return to the shell clears it. No change in
-                                // observation leaves the (possibly
-                                // spawn-stamped) identity alone.
-                                manifest.active_app = next.as_ref().and_then(|observation| {
-                                    crate::app_runtime::app_for_runtime_id(&observation.runtime_id)
-                                        .map(ObservedAppIdentity::from)
-                                });
                                 manifest.runtime =
                                     next.clone().map(|observation| HostedSessionRuntime {
                                         current_observation: Some(observation),
@@ -5922,36 +5785,7 @@ pub(crate) fn build_session_timer_jobs(inputs: SessionJobInputs) -> Vec<HostTime
             },
         )
     };
-    // App-title marker watch: (mtime, len) of `app-title.json`, one stat per
-    // tick and zero reads in steady state. Its own fast job rather than a
-    // rider on the viewport scan: an App retitling itself (Markdown on a
-    // file, Diffs on a branch) should reach the sidebar in well under a
-    // second, and the stat is far cheaper than parsing the screen. The job
-    // retires once a user title has permanently won.
-    let app_title_job = {
-        let session_id = session_id.clone();
-        let app_title_path = session_dir(&session_id).join(APP_TITLE_MARKER);
-        let mut app_title_seen: Option<(std::time::SystemTime, u64)> = None;
-        HostTimerJob::new(
-            Duration::from_millis(APP_TITLE_SCAN_INTERVAL_MS),
-            Duration::from_millis(APP_TITLE_SCAN_INTERVAL_MS),
-            move || {
-                let stamp = fs::metadata(&app_title_path)
-                    .ok()
-                    .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
-                let Some(stamp) = stamp else { return true };
-                if app_title_seen == Some(stamp) {
-                    return true;
-                }
-                app_title_seen = Some(stamp);
-                match read_app_title_marker(&session_dir(&session_id)) {
-                    Some(title) => !apply_app_title(&session_id, &title),
-                    None => true,
-                }
-            },
-        )
-    };
-    let mut jobs: Vec<HostTimerJob> = vec![heartbeat_job, menu_job, app_title_job];
+    let mut jobs: Vec<HostTimerJob> = vec![heartbeat_job, menu_job];
     if escape_cancels_turn {
         jobs.push(cancellation_job);
     }
@@ -6124,11 +5958,6 @@ pub(crate) fn start_host(
                 .map(|path| path.to_string_lossy().to_string()),
             resume_failure_markers: resume_failure_markers.clone(),
             runtime: None,
-            // App-launched sessions carry their identity from the first
-            // manifest write so the sidebar never flashes a generic row
-            // before the observer's first tick.
-            active_app: crate::app_runtime::app_for_launch_command(&launch.session.command)
-                .map(ObservedAppIdentity::from),
             runtime_launch_generation: u64::from(launches_stable_runtime),
             runtime_launch_pending: launches_resume_agent_runtime,
             runtime_launched_at: initial_runtime_launched_at,
@@ -7252,7 +7081,6 @@ exit "${UNPEEL_FAKE_PROVIDER_STATUS:-0}"
             managed_storage_path: None,
             resume_failure_markers: Vec::new(),
             runtime: None,
-            active_app: None,
             runtime_launch_generation: 1,
             runtime_launch_pending: false,
             runtime_launched_at: Some(1),
@@ -7375,7 +7203,6 @@ exit "${UNPEEL_FAKE_PROVIDER_STATUS:-0}"
             managed_storage_path: None,
             resume_failure_markers: Vec::new(),
             runtime: None,
-            active_app: None,
             runtime_launch_generation: u64::from(!command.trim().is_empty()),
             runtime_launch_pending: false,
             runtime_launched_at: (!command.trim().is_empty()).then_some(1),
@@ -8516,85 +8343,6 @@ exit "${UNPEEL_FAKE_PROVIDER_STATUS:-0}"
     // Leak-regression: the partially-typed auto-title buffer never balloons past
     // its cap, even for a huge paste with no trailing newline (F2), and it stops
     // growing once a line is submitted.
-    #[test]
-    fn app_title_marker_retitles_until_user_rename() {
-        let session_id = unique_session_id("app-title");
-        let manifest = manifest_for_auto_title(
-            &session_id,
-            "/opt/bin/unpeel-markdown",
-            "/opt/bin/unpeel-markdown",
-        );
-        fs::create_dir_all(super::session_dir(&session_id)).unwrap();
-        save_manifest(&manifest).unwrap();
-
-        // First marker application replaces the command-derived label.
-        assert!(!super::apply_app_title(&session_id, "hero.md"));
-        assert_eq!(load_manifest(&session_id).unwrap().session.label, "hero.md");
-
-        // Unlike the one-shot prompt auto-title, a later marker change
-        // retitles again (picker → another document).
-        assert!(!super::apply_app_title(&session_id, "notes.md"));
-        assert_eq!(
-            load_manifest(&session_id).unwrap().session.label,
-            "notes.md"
-        );
-
-        // A user rename is permanent: applications stop and report settled.
-        let _ = super::update_manifest_session(&session_id, |manifest| {
-            manifest.session.label = "My session".into();
-            manifest.session.custom_title = true;
-        });
-        assert!(super::apply_app_title(&session_id, "other.md"));
-        assert_eq!(
-            load_manifest(&session_id).unwrap().session.label,
-            "My session"
-        );
-
-        // Marker parsing: bounded, single-line, text field only.
-        let dir = super::session_dir(&session_id);
-        fs::write(
-            dir.join(super::APP_TITLE_MARKER),
-            br#"{"text":"a\nb  ","updated_at":1}"#,
-        )
-        .unwrap();
-        assert_eq!(super::read_app_title_marker(&dir).as_deref(), Some("a b"));
-        fs::write(dir.join(super::APP_TITLE_MARKER), br#"{"text":"   "}"#).unwrap();
-        assert_eq!(super::read_app_title_marker(&dir), None);
-
-        cleanup_session_artifacts(&session_id).unwrap();
-    }
-
-    #[test]
-    fn app_context_marker_reads_bounded_object_only() {
-        let session_id = unique_session_id("app-context");
-        let dir = super::session_dir(&session_id);
-        fs::create_dir_all(&dir).unwrap();
-
-        assert_eq!(super::read_app_context_marker(&session_id), None);
-
-        fs::write(
-            dir.join(super::APP_CONTEXT_MARKER),
-            br#"{"app":"unpeel.app.design","context":{"file":"hero.html","lines":[12,32]},"updated_at":1}"#,
-        )
-        .unwrap();
-        let value = super::read_app_context_marker(&session_id).unwrap();
-        assert_eq!(value["context"]["file"], "hero.html");
-        assert_eq!(value["context"]["lines"][1], 32);
-
-        // Non-object payloads and oversized markers are ignored, never
-        // surfaced partially.
-        fs::write(dir.join(super::APP_CONTEXT_MARKER), br#""just a string""#).unwrap();
-        assert_eq!(super::read_app_context_marker(&session_id), None);
-        fs::write(
-            dir.join(super::APP_CONTEXT_MARKER),
-            vec![b' '; (super::APP_CONTEXT_CAP_BYTES + 1) as usize],
-        )
-        .unwrap();
-        assert_eq!(super::read_app_context_marker(&session_id), None);
-
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
     #[test]
     fn auto_title_buffer_is_bounded() {
         let mut buffer = String::new();

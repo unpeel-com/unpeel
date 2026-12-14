@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const HOST_PROTOCOL_MAJOR: u16 = 1;
-pub const HOST_PROTOCOL_MINOR: u16 = 25;
+pub const HOST_PROTOCOL_MINOR: u16 = 26;
 
 pub const NATIVE_HOST_CAPABILITIES: &[&str] = &[
     "approval.answer",
@@ -21,8 +21,6 @@ pub const NATIVE_HOST_CAPABILITIES: &[&str] = &[
     "artifact.request_screenshot",
     "artifact.upload",
     "artifact.upload.resumable",
-    "apps.install",
-    "apps.open",
     "host.bootstrap",
     "host.mobile.tls",
     "pairing.create",
@@ -52,11 +50,9 @@ pub const NATIVE_HOST_CAPABILITIES: &[&str] = &[
     "session.title.set",
     "session.transcript.markdown",
     "settings.presets.set",
+    "settings.presets.enabled",
     "settings.openers.set",
     "settings.workspace.set",
-    "settings.plugins.set",
-    "settings.plugins.order",
-    "settings.plugins.updates.read",
     "filesystem.directories.list",
     "filesystem.directories.create",
     "project.add",
@@ -76,8 +72,6 @@ pub const HEADLESS_HOST_CAPABILITIES: &[&str] = &[
     "artifact.read",
     "artifact.request_screenshot",
     "artifact.upload.resumable",
-    "apps.install",
-    "apps.open",
     "host.bootstrap",
     "host.mobile.tls",
     "pairing.create",
@@ -104,11 +98,9 @@ pub const HEADLESS_HOST_CAPABILITIES: &[&str] = &[
     "session.title.set",
     "session.transcript.markdown",
     "settings.presets.set",
+    "settings.presets.enabled",
     "settings.openers.set",
     "settings.workspace.set",
-    "settings.plugins.set",
-    "settings.plugins.order",
-    "settings.plugins.updates.read",
     "filesystem.directories.list",
     "filesystem.directories.create",
     "project.add",
@@ -128,10 +120,6 @@ pub struct HostProtocolDescriptor {
     pub capabilities: Vec<String>,
 }
 
-/// The capability a Host advertises only when it can actually install Apps:
-/// there has to be a published App release target for its platform
-/// (`app_installer::release_target()`), which is a Host-side fact.
-pub const APPS_INSTALL_CAPABILITY: &str = "apps.install";
 /// Install one runtime's Unpeel integration (hooks + MCP registration) on
 /// the Host: `POST /mobile/integrations/install` with `{"runtimeID": …}`.
 pub const INTEGRATIONS_INSTALL_CAPABILITY: &str = "integrations.install";
@@ -140,37 +128,23 @@ impl HostProtocolDescriptor {
     /// The descriptor a native (Mac app) Host advertises in bootstrap.
     #[cfg(feature = "native-host")]
     pub fn native_v1() -> Self {
-        Self::advertised_v1(
-            NATIVE_HOST_CAPABILITIES,
-            crate::app_installer::release_target().is_some(),
-        )
+        Self::advertised_v1(NATIVE_HOST_CAPABILITIES)
     }
 
     /// The descriptor a headless (`unpeel serve`) Host advertises in bootstrap.
     #[cfg(feature = "native-host")]
     pub fn headless_v1() -> Self {
-        Self::advertised_v1(
-            HEADLESS_HOST_CAPABILITIES,
-            crate::app_installer::release_target().is_some(),
-        )
+        Self::advertised_v1(HEADLESS_HOST_CAPABILITIES)
     }
 
-    /// Build a protocol-1 descriptor from a capability set. Pure and portable:
-    /// the only Host-side input is whether App installation is available on
-    /// this platform, which decides if [`APPS_INSTALL_CAPABILITY`] is listed.
-    /// Hosts use [`Self::native_v1`] / [`Self::headless_v1`]; Controllers and
-    /// their tests build expected descriptors through this constructor.
-    pub fn advertised_v1(capabilities: &[&str], app_install_available: bool) -> Self {
+    /// Build a protocol-1 descriptor from a capability set. Pure and
+    /// portable: Hosts use [`Self::native_v1`] / [`Self::headless_v1`];
+    /// Controllers and their tests build expected descriptors through this.
+    pub fn advertised_v1(capabilities: &[&str]) -> Self {
         Self {
             major_version: HOST_PROTOCOL_MAJOR,
             minor_version: HOST_PROTOCOL_MINOR,
-            capabilities: capabilities
-                .iter()
-                .filter(|capability| {
-                    **capability != APPS_INSTALL_CAPABILITY || app_install_available
-                })
-                .map(|value| (*value).to_owned())
-                .collect(),
+            capabilities: capabilities.iter().map(|value| (*value).to_owned()).collect(),
         }
     }
 
@@ -236,7 +210,7 @@ mod tests {
     fn headless_capability_set_matches_the_canonical_ledger() {
         let expected = ledger_ids(ledger(), |entry| entry.tui);
         let advertised =
-            HostProtocolDescriptor::advertised_v1(HEADLESS_HOST_CAPABILITIES, true).capabilities;
+            HostProtocolDescriptor::advertised_v1(HEADLESS_HOST_CAPABILITIES).capabilities;
         assert_eq!(advertised, expected);
     }
 
@@ -244,25 +218,24 @@ mod tests {
     fn native_capability_set_matches_the_canonical_ledger() {
         let expected = ledger_ids(ledger(), |entry| entry.native);
         let advertised =
-            HostProtocolDescriptor::advertised_v1(NATIVE_HOST_CAPABILITIES, true).capabilities;
+            HostProtocolDescriptor::advertised_v1(NATIVE_HOST_CAPABILITIES).capabilities;
         assert_eq!(advertised, expected);
     }
 
     #[test]
-    fn app_install_is_the_only_capability_that_depends_on_a_release_target() {
+    fn retired_app_and_plugin_verbs_are_never_advertised() {
         for set in [HEADLESS_HOST_CAPABILITIES, NATIVE_HOST_CAPABILITIES] {
-            let with = HostProtocolDescriptor::advertised_v1(set, true);
-            let without = HostProtocolDescriptor::advertised_v1(set, false);
-            assert!(with.supports(APPS_INSTALL_CAPABILITY));
-            assert!(!without.supports(APPS_INSTALL_CAPABILITY));
-            assert!(with.supports("apps.open") && without.supports("apps.open"));
-            let mut expected = with.capabilities.clone();
-            expected.retain(|id| id != APPS_INSTALL_CAPABILITY);
-            assert_eq!(without.capabilities, expected);
-            assert_eq!(
-                (with.major_version, with.minor_version),
-                (1, HOST_PROTOCOL_MINOR)
-            );
+            let descriptor = HostProtocolDescriptor::advertised_v1(set);
+            for retired in [
+                "apps.install",
+                "apps.open",
+                "settings.plugins.set",
+                "settings.plugins.order",
+                "settings.plugins.updates.read",
+            ] {
+                assert!(!descriptor.supports(retired), "{retired} is withdrawn");
+            }
+            assert!(descriptor.supports("settings.presets.enabled"));
         }
     }
 
@@ -305,6 +278,20 @@ mod tests {
                 "settings.openers.set"
             ]
         );
+        // A later minor may withdraw an id (advertised by no Host; the
+        // ledger may keep it with both flags off). Every other id a minor introduced stays advertised.
+        let withdrawn: Vec<&str> = history
+            .iter()
+            .flat_map(|entry| entry["withdrawn"].as_array().into_iter().flatten())
+            .filter_map(|value| value.as_str())
+            .collect();
+        let ledger_advertised = ledger_ids(ledger(), |entry| entry.native || entry.tui);
+        for id in &withdrawn {
+            assert!(
+                !ledger_advertised.contains(&(*id).to_owned()),
+                "withdrawn {id} must be advertised by no Host"
+            );
+        }
         let ledger_both = ledger_ids(ledger(), |entry| entry.native && entry.tui);
         for entry in history {
             for id in entry["capabilities"]
@@ -312,6 +299,7 @@ mod tests {
                 .expect("capabilities array")
                 .iter()
                 .filter_map(|value| value.as_str())
+                .filter(|id| !withdrawn.contains(id))
             {
                 assert!(
                     HEADLESS_HOST_CAPABILITIES.contains(&id),
@@ -331,21 +319,20 @@ mod tests {
 
     #[cfg(feature = "native-host")]
     #[test]
-    fn host_descriptors_follow_the_platform_release_target() {
-        let available = crate::app_installer::release_target().is_some();
+    fn host_descriptors_advertise_their_capability_sets() {
         assert_eq!(
             HostProtocolDescriptor::headless_v1(),
-            HostProtocolDescriptor::advertised_v1(HEADLESS_HOST_CAPABILITIES, available)
+            HostProtocolDescriptor::advertised_v1(HEADLESS_HOST_CAPABILITIES)
         );
         assert_eq!(
             HostProtocolDescriptor::native_v1(),
-            HostProtocolDescriptor::advertised_v1(NATIVE_HOST_CAPABILITIES, available)
+            HostProtocolDescriptor::advertised_v1(NATIVE_HOST_CAPABILITIES)
         );
     }
 
     #[test]
     fn compatibility_is_major_version_only() {
-        let descriptor = HostProtocolDescriptor::advertised_v1(HEADLESS_HOST_CAPABILITIES, false);
+        let descriptor = HostProtocolDescriptor::advertised_v1(HEADLESS_HOST_CAPABILITIES);
         assert!(descriptor.is_compatible_with(1));
         assert!(!descriptor.is_compatible_with(2));
         assert!(descriptor.supports("host.bootstrap"));

@@ -243,6 +243,43 @@ still sends it pinned to `0` ("off"). `settings.workspace.set` accepts it
 and ignores it, without ever returning a 400
 (`workspace-settings.retired-cutoff-ignored`).
 
+### Plugins (Unpeel Apps) removed; presets are the Commands list
+
+Hosts no longer install, update, detect, brand, or open Unpeel Apps. The
+`apps` and `skills` MCP domains, `/mobile/apps/install`, `/mobile/apps/open`,
+`/mobile/plugin-updates`, the hook-port App routes (`/notify/<session_id>`,
+`/app-theme/`, `/app-context/`, `/open-in-editor/`, `/mcp/approve-app-open`),
+`UNPEEL_APP_ACCENT`, App runtime detection (`active_app`, `activeApp*` summary fields), the
+`app-title.json` / `app-context.json` markers, the `~/.unpeel/apps/bin`
+launch PATH entry, and bootstrap's `availableApps` / App presentation
+projection are gone. Released Controllers gate every one of those features on
+capabilities, so the Host stops advertising `apps.install`, `apps.open`,
+`settings.plugins.set`, `settings.plugins.order`, and
+`settings.plugins.updates.read` (withdrawn at protocol minor 26); they hide
+the features themselves. The `app.open-in-editor` platform-adapter service
+name stays accepted but unused, because a Mac app built before the removal
+still registers it and an unknown name fails the whole registration.
+
+The presets list is now the only launch-command truth (Settings ▸ Commands):
+order is the `presets` array order and `enabled` turns a command off.
+Bootstrap lists disabled rows too (with `enabled: false`), so `sortOrder` in
+`settings.presets.set` counts every global row, and `isDefault` marks each
+CLI's topmost enabled row. Toggling `enabled` is gated on the new
+`settings.presets.enabled` capability (minor 26), because an older Host
+ignores the field. `plugin_order` and `plugin_activation` are no longer read.
+The worker runs a one-time migration at start
+(`agent_presets::migrate_workspace`, marker `commands_migrated`): generated
+agent default rows are materialized as saved presets with their old
+`__agent_default__:` ids, `__app__:` rows are dropped, the stored order
+becomes the presets order, and `plugin_activation: false` becomes
+`enabled: false`. The legacy keys stay in the file for older builds sharing
+the home. Bootstrap keeps
+`availableAgents` (with the integration fields) so a command row that runs a
+known agent can show its integration status and `integrations.install`.
+File openers are `file:<type/subtype>` → `editor` or `system`; stored
+`app:<id>` targets and `resource:` selectors are dropped from the wire and
+refused on write (`openers.app-target-retired`, `openers.non-file-selector`).
+
 ### Project display names (protocol minor 24)
 
 `project.organization.set` accepts `displayName` for a top-level project as
@@ -348,8 +385,7 @@ uplink, one re-announcement each; scope change still tears down) and the
 The native `HookServer` is therefore a client callback listener, not a Host.
 It dispatches only `/_unpeel/platform-adapter/call`, `/state-changed`,
 `/show-window`, and `/reload-appearance`; provider hooks, `/mcp/*`,
-`/notify/*`, hosted-App context/theme/opener routes, and every mobile Host
-route return 404, and no Swift handler for them exists any more. Every
+and every mobile Host route return 404, and no Swift handler for them exists any more. Every
 response carries `X-Unpeel-Controller-Owner: serve`.
 
 Controller-assisted pairing is Controller-owned and deliberately separate
@@ -544,7 +580,7 @@ boundary:
 - `overlay.snapshot` projects an exact allowlist of workspace-scoped native
   UserDefaults as one bounded plist. The worker refreshes it asynchronously,
   binds the result to the adapter generation, and caches it for sidebar,
-  bootstrap, `/app-theme`, and `/app-context` reads; hook request threads
+  and bootstrap reads; hook request threads
   never wait on the app or inspect another workspace's defaults domain.
 - `overlay.project-color.set` keeps project lookup, main-project eligibility,
   color validation, compound-effect ordering, and the Controller response in
@@ -568,10 +604,6 @@ boundary:
   only after a fresh locked authority read proves the device is still absent.
   `devices.json` remains authorization authority, so stale callbacks cannot
   delete a newly re-paired device's key.
-- `app.open-in-editor` keeps the hosted-App route and Session/path validation
-  in the worker, then delegates only the existing macOS preferred-opener
-  effect. It is absent on a headless Host and does not make Swift another App
-  router.
 - `controller.transport.host-owned` is a live ownership marker rather than a
   callback. While registered, the worker keeps pairing, Direct, Link, and its
   TLS streamer across an adapter reconnect.

@@ -1411,7 +1411,6 @@ struct ProjectNodeView: View {
                 store.setSessionDateSorted(dateSorted, for: node.id)
             },
             onManagePresets: { store.openSettings(tab: .agents) },
-            onManagePlugins: { store.openSettings(tab: .plugins) },
             workspaceMoveTargets: node.project.parentProjectID == nil
                 && isLocalMachine
                 ? workspaceMoveTargets
@@ -1582,7 +1581,6 @@ struct ProjectNodeView: View {
                         )
                     },
                     onManagePresets: { store.openSettings(tab: .agents) },
-                    onManagePlugins: { store.openSettings(tab: .plugins) },
                     showsManagePresets: store.selectedHostScope == .local
                 )
             }
@@ -1690,9 +1688,6 @@ struct ProjectNodeView: View {
                 store.setNotifyWhenDone(session.id, enabled: $0)
             },
             onResume: { store.resumeAgentOrSession(session.id) },
-            onRestartApp: store.sessionCanRestartApp(session.id)
-                ? { store.restartApp(session.id) }
-                : nil,
             onClearAttention: { store.clearAttention(session.id) },
             onSetPinned: { pinned in
                 if pinned {
@@ -1806,7 +1801,6 @@ struct EmptySessionsPlaceholderRow: View {
     let menuPresets: [Preset]
     let onLaunch: (Preset) -> Void
     var onManagePresets: () -> Void = {}
-    var onManagePlugins: (() -> Void)? = nil
     var showsManagePresets = true
 
     @State private var hovering = false
@@ -1818,7 +1812,6 @@ struct EmptySessionsPlaceholderRow: View {
                     menuPresets: menuPresets,
                     onLaunch: onLaunch,
                     onManagePresets: onManagePresets,
-                    onManagePlugins: onManagePlugins,
                     showsManagePresets: showsManagePresets
                 )
             } label: {
@@ -1972,8 +1965,6 @@ struct ProjectRowView: View {
     /// Opens settings on the Presets tab, from the bottom of the
     /// new-session preset menus.
     var onManagePresets: () -> Void = {}
-    /// Opens Settings ▸ Plugins, beside Manage Agents… in the same menus.
-    var onManagePlugins: () -> Void = {}
     /// Other local workspaces; empty hides the project "Move to" menu.
     var workspaceMoveTargets: [WorkspaceMoveTarget] = []
     var onMoveToWorkspace: (WorkspaceMoveTarget) -> Void = { _ in }
@@ -2163,7 +2154,6 @@ struct ProjectRowView: View {
                     forceExpanded: debugHover,
                     onLaunch: onLaunchPreset,
                     onManagePresets: onManagePresets,
-                    onManagePlugins: onManagePlugins,
                     showsManagePresets: true
                 )
                 // The pill overflows the row's trailing inset a little so its
@@ -2211,27 +2201,15 @@ struct ProjectRowView: View {
                 Divider()
             }
             Menu("New session") {
-                let split = splitPresetsForNewSessionMenu(menuPresets)
                 Button("Terminal") { onLaunchPreset(.newTerminal) }
-                if !split.agents.isEmpty || showsLocalProjectVerbs {
+                if !menuPresets.isEmpty || showsLocalProjectVerbs {
                     Divider()
-                    Section("Agents") {
-                        ForEach(split.agents) { preset in
+                    Section("Commands") {
+                        ForEach(menuPresets) { preset in
                             Button(preset.label) { onLaunchPreset(preset) }
                         }
                         if showsLocalProjectVerbs {
-                            Button("Manage Agents…") { onManagePresets() }
-                        }
-                    }
-                }
-                if !split.plugins.isEmpty || showsLocalProjectVerbs {
-                    Divider()
-                    Section("Plugins") {
-                        ForEach(split.plugins) { preset in
-                            Button(preset.label) { onLaunchPreset(preset) }
-                        }
-                        if showsLocalProjectVerbs {
-                            Button("Manage Plugins…") { onManagePlugins() }
+                            Button("Manage Commands…") { onManagePresets() }
                         }
                     }
                 }
@@ -2491,7 +2469,6 @@ struct QuickPresetStrip: View {
     var forceExpanded = false
     let onLaunch: (Preset) -> Void
     var onManagePresets: () -> Void = {}
-    var onManagePlugins: (() -> Void)? = nil
     var showsManagePresets = true
 
     @State private var hovering = false
@@ -2543,7 +2520,6 @@ struct QuickPresetStrip: View {
                 menuPresets: menuPresets,
                 onLaunch: onLaunch,
                 onManagePresets: onManagePresets,
-                onManagePlugins: onManagePlugins,
                 showsManagePresets: showsManagePresets
             )
         } label: {
@@ -2628,18 +2604,16 @@ func newSessionMenuContent(
     menuPresets: [Preset],
     onLaunch: @escaping (Preset) -> Void,
     onManagePresets: @escaping () -> Void,
-    onManagePlugins: (() -> Void)? = nil,
     showsManagePresets: Bool = true
 ) -> some View {
-    let split = splitPresetsForNewSessionMenu(menuPresets)
     PresetMenuButton(preset: .newTerminal) {
         onLaunch(.newTerminal)
     }
-    // Agents, with their manage entry at the bottom of the same list.
-    if !split.agents.isEmpty || showsManagePresets {
+    // Commands, with their manage entry at the bottom of the same list.
+    if !menuPresets.isEmpty || showsManagePresets {
         Divider()
-        Section("Agents") {
-            ForEach(split.agents) { preset in
+        Section("Commands") {
+            ForEach(menuPresets) { preset in
                 PresetMenuButton(preset: preset) {
                     onLaunch(preset)
                 }
@@ -2648,25 +2622,7 @@ func newSessionMenuContent(
                 Button {
                     onManagePresets()
                 } label: {
-                    Text("Manage Agents…")
-                }
-            }
-        }
-    }
-    // Plugins, likewise.
-    if !split.plugins.isEmpty || (showsManagePresets && onManagePlugins != nil) {
-        Divider()
-        Section("Plugins") {
-            ForEach(split.plugins) { preset in
-                PresetMenuButton(preset: preset) {
-                    onLaunch(preset)
-                }
-            }
-            if showsManagePresets, let onManagePlugins {
-                Button {
-                    onManagePlugins()
-                } label: {
-                    Text("Manage Plugins…")
+                    Text("Manage Commands…")
                 }
             }
         }
@@ -2937,9 +2893,6 @@ struct SessionRowView: View {
     /// Opt this session in/out of the "notify when done" push.
     var onSetNotifyWhenDone: (Bool) -> Void = { _ in }
     var onResume: () -> Void = {}
-    /// Relaunch a live App Session in place (nil when the row is not an App
-    /// or the Host cannot restart it).
-    var onRestartApp: (() -> Void)? = nil
     /// Force-clear a stuck/false attention badge (offered only while the
     /// row shows one).
     var onClearAttention: () -> Void = {}
@@ -3096,7 +3049,6 @@ struct SessionRowView: View {
                 }
 
                 SessionCommandIconPresentation(
-                    appID: session.activeApp?.id,
                     command: session.presentationCommand,
                     items: paneItems,
                     onFocus: onFocusPane
@@ -3212,11 +3164,6 @@ struct SessionRowView: View {
             } else if resumePresentation == .resumeSession {
                 Button("Resume") {
                     onResume()
-                }
-            }
-            if let onRestartApp {
-                Button("Restart App") {
-                    onRestartApp()
                 }
             }
         }
@@ -3571,11 +3518,10 @@ private struct RestartActionButton: View {
 /// from the runtime catalog
 /// (`display.kind` + optional `icon_asset`), not a client provider table.
 private struct SessionCommandIcon: View {
-    var appID: String? = nil
     let command: String
 
     var body: some View {
-        ToolIconView(appID: appID, command: command, size: 12)
+        ToolIconView(command: command, size: 12)
             .opacity(0.82)
             .frame(width: 14, height: 14)
             .help(command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -3587,7 +3533,6 @@ private struct SessionCommandIcon: View {
 /// Keeps the standalone mark and merged stack in one persistent layout slot,
 /// so merging and separating panes can animate without a hard width jump.
 private struct SessionCommandIconPresentation: View {
-    var appID: String? = nil
     let command: String
     let items: [UnpeelStore.PaneSidebarItem]
     let onFocus: (String) -> Void
@@ -3595,7 +3540,7 @@ private struct SessionCommandIconPresentation: View {
     var body: some View {
         Group {
             if items.isEmpty {
-                SessionCommandIcon(appID: appID, command: command)
+                SessionCommandIcon(command: command)
                     .transition(.scale(scale: 0.82).combined(with: .opacity))
             } else {
                 SessionCommandIconStack(items: items, onFocus: onFocus)
@@ -3628,7 +3573,6 @@ private struct SessionCommandIconStack: View {
                     onFocus(item.sessionID)
                 } label: {
                     SessionCommandIconStackTile(
-                        appID: item.appID,
                         command: item.command,
                         index: index,
                         stackCount: visibleItems.count
@@ -3663,7 +3607,6 @@ private struct SessionCommandIconStack: View {
 /// do not replay their entrance. Alternating sub-degree rotations keep the
 /// settled stack visibly layered without turning it into a fan.
 private struct SessionCommandIconStackTile: View {
-    var appID: String? = nil
     let command: String
     let index: Int
     let stackCount: Int
@@ -3675,7 +3618,7 @@ private struct SessionCommandIconStackTile: View {
     }
 
     var body: some View {
-        ToolIconView(appID: appID, command: command, size: 12)
+        ToolIconView(command: command, size: 12)
             .frame(width: 18, height: 18)
             .background(
                 // The sidebar's own surface recipe (material + tint wash),

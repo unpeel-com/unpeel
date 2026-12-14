@@ -705,10 +705,6 @@ final class UnpeelStore: ObservableObject {
     /// reads it per write. Pruned with sessions, re-pointed across restarts.
     @Published private(set) var mcpWriteApprovals: [String: [String]] = [:]
 
-    /// Remembered caller/App launch approvals. The MCP host reads the same
-    /// `mcp_app_open_approvals` map before requesting an App panel.
-    @Published private(set) var mcpAppOpenApprovals: [String: [String]] = [:]
-
     /// Unified FIFO of pending ask-mode approvals (MCPApprovalCenter.swift):
     /// bridge requests blocked on an answer. Published because two surfaces
     /// render it — the in-session desktop overlay and the paired-phone
@@ -1639,8 +1635,6 @@ final class UnpeelStore: ObservableObject {
     static let nativeThemeKey = "unpeel.native.theme"
     nonisolated static let nativeAppTintKey = "unpeel.native.appTint"
     private nonisolated static let nativeCodeEditorKey = "unpeel.native.codeEditor"
-    private static let appPresentationReceiptsKey =
-        "unpeel.native.appPresentationReceipts.v1"
     static let nativePresetOrderKey = "unpeel.native.presetOrder"
     // Legacy per-CLI preference keys (pre flat-preset-list). Read once by
     // `migrateCLIPreferencesIfNeeded`; left in place afterwards so older
@@ -4568,49 +4562,6 @@ final class UnpeelStore: ObservableObject {
         }
     }
 
-    private func persistMcpAppOpenApprovals() {
-        let snapshot = mcpAppOpenApprovals
-        mutateAppStateJSON { root in
-            root["mcp_app_open_approvals"] = snapshot
-        }
-    }
-
-    func approveMcpAppOpen(caller: String, appID: String) {
-        var apps = mcpAppOpenApprovals[caller] ?? []
-        guard !apps.contains(appID) else { return }
-        apps.append(appID)
-        mcpAppOpenApprovals[caller] = apps
-        persistMcpAppOpenApprovals()
-    }
-
-    func revokeMcpAppOpenApproval(caller: String, appID: String) {
-        guard var apps = mcpAppOpenApprovals[caller], apps.contains(appID) else { return }
-        apps.removeAll { $0 == appID }
-        if apps.isEmpty {
-            mcpAppOpenApprovals.removeValue(forKey: caller)
-        } else {
-            mcpAppOpenApprovals[caller] = apps
-        }
-        persistMcpAppOpenApprovals()
-    }
-
-    private func pruneMcpAppOpenApprovals(forRemovedSession sessionID: String) {
-        guard mcpAppOpenApprovals.removeValue(forKey: sessionID) != nil else { return }
-        persistMcpAppOpenApprovals()
-    }
-
-    private func carryMcpAppOpenApprovals(
-        snapshot: [String: [String]], from oldID: String, to newID: String
-    ) {
-        guard let apps = snapshot[oldID], !apps.isEmpty else { return }
-        var carried = mcpAppOpenApprovals[newID] ?? []
-        for appID in apps where !carried.contains(appID) {
-            carried.append(appID)
-        }
-        mcpAppOpenApprovals[newID] = carried
-        persistMcpAppOpenApprovals()
-    }
-
     /// Set the app-wide inter-session write policy (Settings ▸ Sessions use).
     /// Applied live: the host re-reads it per tool call.
     func setMcpNonChildWriteAccess(_ policy: McpNonChildWriteAccess) {
@@ -5518,8 +5469,6 @@ final class UnpeelStore: ObservableObject {
             body = "Wants to use a browser"
         case .computer:
             body = "Wants to control this Mac"
-        case .appOpen:
-            body = "Wants to open \(approval.targetAppName ?? approval.targetAppID ?? "an App")"
         }
         dispatchSessionPush(
             sessionID: approval.callerSessionID, kind: .approval, bodyOverride: body
@@ -5869,7 +5818,6 @@ final class UnpeelStore: ObservableObject {
         // reconciliation frees survivors for another group and repairs the
         // Controller window's persisted layout.
         reconcilePaneLayout()
-        reconcileAppPresentations(stateFile?.appPresentations)
         if !sidebarKeepVisibleSessionIDs.isSubset(of: liveIDs) {
             sidebarKeepVisibleSessionIDs.formIntersection(liveIDs)
         }
@@ -5944,10 +5892,6 @@ final class UnpeelStore: ObservableObject {
         let writeApprovals = stateFile?.mcpWriteApprovals ?? [:]
         if writeApprovals != mcpWriteApprovals {
             mcpWriteApprovals = writeApprovals
-        }
-        let appOpenApprovals = stateFile?.mcpAppOpenApprovals ?? [:]
-        if appOpenApprovals != mcpAppOpenApprovals {
-            mcpAppOpenApprovals = appOpenApprovals
         }
         let defaultAccess = (stateFile?.mcpDefaultAccess ?? .default).role
         if defaultAccess != mcpDefaultAccess {
@@ -6261,8 +6205,7 @@ final class UnpeelStore: ObservableObject {
             let observedTool = activeRuntimeID.flatMap { SetupTool(rawValue: $0) }
             let hooksOwnActivity = SessionActivityEngine.hasHookActivityAuthority(
                 launchCommand: info.command ?? "",
-                activeRuntimeID: activeRuntimeID,
-                hasActiveApp: live && manifest.activeApp != nil
+                activeRuntimeID: activeRuntimeID
             )
             if live,
                let recommendation = Self.restartRecommendation(for: manifest),
@@ -6500,7 +6443,6 @@ final class UnpeelStore: ObservableObject {
                 sourcePresetID: info.sourcePresetID,
                 status: status,
                 activeRuntimeID: activeRuntimeID,
-                activeApp: live ? manifest.activeApp : nil,
                 runtimeLaunchPending: manifest.runtimeLaunchPending,
                 hostProtocolVersion: manifest.hostProtocolVersion,
                 hostStartedAtMs: manifest.pidStartedAt.map { Int64(clamping: $0) },
@@ -9783,25 +9725,6 @@ final class UnpeelStore: ObservableObject {
         return ProviderCapabilities.isResumable(session: session)
     }
 
-    /// A live App Session can be restarted in place: the same command runs
-    /// again in a fresh host while the Session id, its sidebar pin, and its
-    /// panel binding stay — the dev loop after rebuilding an App, and the
-    /// way out of a wedged one. Apps keep no scrollback worth preserving, so
-    /// the terminal-replacement verb is the right primitive.
-    func sessionCanRestartApp(_ sessionID: String) -> Bool {
-        guard let entry = displaySessionsByID[sessionID],
-              entry.isLive,
-              entry.activeApp != nil,
-              !restartingSessionIDs.contains(sessionID)
-        else { return false }
-        return remoteHostRuntime.supportsHostOperation(RemoteHostRuntime.HostOperation.reload)
-    }
-
-    func restartApp(_ sessionID: String) {
-        guard sessionCanRestartApp(sessionID) else { return }
-        reloadSession(sessionID, failure: "Couldn't restart the App")
-    }
-
     /// Reload Terminal for a live Session: the Host replaces the host in
     /// place under the same Session id (`session.reload`), so nothing keyed
     /// by the id changes and the pane re-attaches to the new host. Hosts
@@ -10605,67 +10528,13 @@ final class UnpeelStore: ObservableObject {
         path: String,
         fromSessionID sessionID: String
     ) -> Bool {
-        let snapshot = remoteHostRuntime.snapshot
-        let apps = (snapshot?.availableApps ?? []).filter {
-            snapshot?.workspaceSettings?.pluginActivation?[$0.id] != false
-        }
-        // Every workspace on this Mac gets the same existence check and
-        // editor fallback, including those rendered by the remote transport.
-        if selectedHostScope.isLocalMachine,
-           ClickablePath.resolveFile(path, workingDirectory: nil) == nil {
-            return false
-        }
-        guard let mediaType = RemoteAppSummary.mediaType(forPath: path, in: apps) else {
-            guard selectedHostScope.isLocalMachine else { return false }
-            openClickedFileInEditor(match, path: path)
-            return true
-        }
-        let selector = "file:\(mediaType)"
-        let installed = Set((snapshot?.installedApps ?? []).map(\.id))
-        let handlers = apps.filter { $0.handles(selector: selector) }
-        let handler = handlers.first { $0.defaultFor.contains(selector) }
-            ?? (handlers.count == 1 ? handlers[0] : nil)
-        let configured = snapshot?.openers?[selector]
-        let opener = configured
-            ?? handler.map { "app:\($0.id)" }
-            ?? "editor"
-
-        switch opener {
-        case "editor":
-            openClickedFileInEditor(match, path: path)
-        case "system":
-            openClickedFileWithSystem(path)
-        default:
-            guard opener.hasPrefix("app:") else {
-                openClickedFileInEditor(match, path: path)
-                return true
-            }
-            let appID = String(opener.dropFirst(4))
-            guard
-                  let app = snapshot?.availableApps?.first(where: { $0.id == appID }),
-                  app.handles(selector: selector)
-            else {
-                openClickedFileInEditor(match, path: path)
-                return true
-            }
-            if installed.contains(app.id) || app.installed {
-                launchAppPane(
-                    app,
-                    mediaType: mediaType,
-                    path: path,
-                    fromSessionID: sessionID
-                )
-            } else {
-                promptToInstallApp(
-                    app,
-                    selector: selector,
-                    mediaType: mediaType,
-                    path: path,
-                    match: match,
-                    fromSessionID: sessionID
-                )
-            }
-        }
+        _ = sessionID
+        // Files open in the user's editor, on workspaces on this Mac only:
+        // a remote Host's path names a file this Controller cannot reach.
+        guard selectedHostScope.isLocalMachine,
+              ClickablePath.resolveFile(path, workingDirectory: nil) != nil
+        else { return false }
+        openClickedFileInEditor(match, path: path)
         return true
     }
 
@@ -10673,92 +10542,11 @@ final class UnpeelStore: ObservableObject {
         guard selectedHostScope.isLocalMachine else {
             Self.showRemoteVerbFailure(
                 title: "The file is on the Host",
-                message: "Choose an Unpeel App for this file type to open it from a remote workspace."
+                message: "Files on a remote Host can't be opened in this Mac's editor."
             )
             return
         }
         Self.openFileInPreferredEditor(path: path, line: match.line, column: match.column)
-    }
-
-    private func openClickedFileWithSystem(_ path: String) {
-        guard selectedHostScope.isLocalMachine else {
-            Self.showRemoteVerbFailure(
-                title: "The file is on the Host",
-                message: "The system opener is available only for workspaces on this Mac."
-            )
-            return
-        }
-        if !NSWorkspace.shared.open(URL(fileURLWithPath: path)) {
-            Self.showRemoteVerbFailure(
-                title: "Couldn't open the file",
-                message: path
-            )
-        }
-    }
-
-    private func promptToInstallApp(
-        _ app: RemoteAppSummary,
-        selector: String,
-        mediaType: String,
-        path: String,
-        match: ClickablePath.Match,
-        fromSessionID sessionID: String
-    ) {
-        guard remoteHostRuntime.supportsHostOperation(
-            RemoteHostRuntime.HostOperation.appsInstall
-        ) else {
-            openClickedFileInEditor(match, path: path)
-            return
-        }
-        let alert = NSAlert()
-        alert.messageText = "Open this file in \(app.name)?"
-        alert.informativeText = "\(app.name) is not installed on this Host yet."
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: "Install")
-        alert.addButton(withTitle: "Use Editor")
-        alert.addButton(withTitle: "Always Use Editor")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            performRemoteVerb("Couldn't install \(app.name)") { [weak self] runtime in
-                try await runtime.installApp(app.id)
-                try await runtime.setOpener(
-                    selector: selector,
-                    opener: "app:\(app.id)"
-                )
-                runtime.requestImmediateRefresh()
-                self?.launchAppPane(
-                    app,
-                    mediaType: mediaType,
-                    path: path,
-                    fromSessionID: sessionID
-                )
-            }
-        case .alertThirdButtonReturn:
-            performRemoteVerb("Couldn't save the resource opener") { [weak self] runtime in
-                try await runtime.setOpener(selector: selector, opener: "editor")
-                self?.openClickedFileInEditor(match, path: path)
-            }
-        default:
-            openClickedFileInEditor(match, path: path)
-        }
-    }
-
-    private func launchAppPane(
-        _ app: RemoteAppSummary,
-        mediaType: String,
-        path: String,
-        fromSessionID sessionID: String
-    ) {
-        guard displaySessionsByID[sessionID] != nil else { return }
-        performRemoteVerb("Couldn't open \(app.name)") { runtime in
-            try await runtime.openApp(
-                app.id,
-                resourceKind: "file",
-                mediaType: mediaType,
-                resourceID: path,
-                callerSessionID: sessionID
-            )
-        }
     }
 
     private nonisolated static func openInEditor(
@@ -11650,8 +11438,6 @@ final class UnpeelStore: ObservableObject {
     struct PaneSidebarItem: Identifiable, Equatable {
         let paneID: String
         let sessionID: String
-        /// Host-stamped App identity, so a merged App pane keeps its mark.
-        var appID: String? = nil
         let command: String
         let agentName: String
         let status: SessionStatus
@@ -11677,7 +11463,6 @@ final class UnpeelStore: ObservableObject {
         return PaneSidebarItem(
             paneID: paneID,
             sessionID: session.id,
-            appID: session.activeApp?.id,
             command: command,
             agentName: title.isEmpty ? runtimeName : title,
             status: session.status,
@@ -12087,89 +11872,6 @@ final class UnpeelStore: ObservableObject {
                 return session.id
             }
         ))
-    }
-
-    /// A reveal revision is an intent edge from the Host, not persistent pane
-    /// membership. Recording the handled revision in this Controller's own
-    /// defaults makes a user detach/dismiss durable: rescans do not reinsert
-    /// the panel until a later `apps.open` advances the revision.
-    private func appPresentationReceipt(presentationID: String) -> UInt64 {
-        let key = "\(paneLayoutController.scopeID)|\(presentationID)"
-        let receipts = AppDefaults.shared.dictionary(
-            forKey: Self.appPresentationReceiptsKey
-        ) ?? [:]
-        return (receipts[key] as? NSNumber)?.uint64Value ?? 0
-    }
-
-    private func recordAppPresentationReceipt(
-        presentationID: String,
-        revision: UInt64
-    ) {
-        let key = "\(paneLayoutController.scopeID)|\(presentationID)"
-        var receipts = AppDefaults.shared.dictionary(
-            forKey: Self.appPresentationReceiptsKey
-        ) ?? [:]
-        let previous = (receipts[key] as? NSNumber)?.uint64Value ?? 0
-        guard revision > previous else { return }
-        receipts[key] = NSNumber(value: revision)
-        AppDefaults.shared.set(receipts, forKey: Self.appPresentationReceiptsKey)
-    }
-
-    /// Project Host semantic `target: panel` bindings into this window's
-    /// Controller-owned split tree. The Host never chooses a pane id, ratio,
-    /// or width; the desktop convention is simply a trailing/right split on
-    /// first reveal. Existing user placement is respected on later reveals.
-    private func reconcileAppPresentations(_ envelope: AppPresentationsFile?) {
-        guard selectedHostScope.supportsSessionPanes,
-              let envelope,
-              envelope.version == 1
-        else { return }
-
-        let instances = Dictionary(
-            envelope.instances.map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        for presentation in envelope.presentations
-        where presentation.target == "panel" && presentation.revealRevision > 0 {
-            guard presentation.revealRevision > appPresentationReceipt(
-                presentationID: presentation.id
-            ),
-            let instance = instances[presentation.instanceID],
-            let caller = displaySessionsByID[presentation.callerSessionID],
-            let companion = displaySessionsByID[instance.companionSessionID],
-            caller.isAttachable,
-            companion.isAttachable
-            else { continue }
-
-            let location: PaneLocation?
-            if let existing = paneLayoutState.location(ofSession: companion.id) {
-                // A Controller/user may already have placed the App pane. A
-                // fresh reveal must surface it, never force it back to a new
-                // geometry merely because the semantic request says panel.
-                location = existing
-            } else {
-                location = mutatePaneLayout { state in
-                    try state.insertSession(companion.id, beside: caller.id, at: .right)
-                }
-            }
-            guard let location else { continue }
-
-            // This one-shot only animates a mounted group. Background agents
-            // still gain durable membership without stealing the user's
-            // current selection; the panel appears when that group is shown.
-            if selectedSessionID == caller.id
-                || paneLayoutState.group(containingSession: selectedSessionID ?? "")?.id
-                    == location.groupID {
-                paneLayoutController.setPendingReveal(
-                    groupID: location.groupID,
-                    paneID: location.paneID
-                )
-            }
-            recordAppPresentationReceipt(
-                presentationID: presentation.id,
-                revision: presentation.revealRevision
-            )
-        }
     }
 
     private func reconcilePaneLayout(eligibleSessionIDs: Set<String>) {
@@ -15703,7 +15405,7 @@ extension UnpeelStore {
                 )
             }
         remotePresets = presets
-        remoteQuickPresetGroups = collectQuickPresetGroups(presets, apps: snapshot.availableApps ?? [])
+        remoteQuickPresetGroups = collectQuickPresetGroups(presets)
 
         // Build the tree with the exact local algorithm: top-level projects,
         // inline child folders (worktrees + groups), sessions in Host order
@@ -15804,7 +15506,6 @@ extension UnpeelStore {
                     return session.id
                 }
             ))
-            reconcileAppPresentations(snapshot.appPresentations)
         }
         if projectsLocalHost {
             // Local approvals arrive through the platform adapter; drop any
@@ -15988,18 +15689,6 @@ extension UnpeelStore {
             sourcePresetID: summary.sourcePresetID,
             status: status,
             activeRuntimeID: summary.activeRuntimeID,
-            // Rebuilt from the wire: the remote Host resolved this against
-            // ITS central App catalog and PATH, never this Controller's disk.
-            activeApp: summary.activeAppID.map { appID in
-                HostedAppIdentity(
-                    id: appID,
-                    name: summary.activeAppName ?? appID,
-                    tint: summary.activeAppTintHex.map {
-                        String(format: "#%06X", $0)
-                    },
-                    spinnerTint: nil
-                )
-            },
             runtimeLaunchPending: summary.runtimeLaunchPending,
             hasResumableState: summary.capabilities?.resumable == true,
             lifecycleAtMs: max(

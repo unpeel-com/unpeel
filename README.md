@@ -137,8 +137,7 @@ ids come from [`protocol/host-capabilities-v1.json`](protocol/host-capabilities-
 and every Host implementation runs the same
 [`protocol/host-conformance-v1.json`](protocol/host-conformance-v1.json)
 cases. The `protocol/` directory (capability ledger, conformance fixtures,
-pane-layout operations, direct-path rules, relay KAT vectors, the App
-registry) ships verbatim inside every CLI archive so a pinned client can read
+pane-layout operations, direct-path rules, relay KAT vectors) ships verbatim inside every CLI archive so a pinned client can read
 the contracts it was built against. A protocol change is a public pull
 request here plus a version bump on the client side.
 
@@ -150,7 +149,7 @@ Provider knowledge lives in one package per agent under
 assets, and fixtures. Launching is provider-neutral: a preset runs its command
 in your login shell exactly as typed. Each agent's hooks and MCP registration
 are its *integration*, installed once per Host with
-`unpeel integrations install <runtime>` (or Install integration on Settings ▸ Agents)
+`unpeel integrations install <runtime>` (or Install integration on Settings ▸ Commands)
 into that CLI's own configuration, and kept current by the Host after
 upgrades. The build discovers the packages and generates the registry, so
 adding an agent never touches a central list. Contribution contract:
@@ -168,7 +167,7 @@ detected from the parsed viewport.
 an approval-controlled write policy), `agents` (occurrence-bound runtime
 occupants and their transcripts), `workspace` (presets, git worktrees),
 `artifacts` (screenshots as reviewable gallery items), `browser` (a real,
-isolated browser per session driven over CDP), `apps`, and `skills`. Reads are
+isolated browser per session driven over CDP). Reads are
 open; every write to another session follows the user's policy and asks by
 default; session creation stays user-only. Detail:
 [`docs/agents/sessions-mcp.md`](docs/agents/sessions-mcp.md),
@@ -215,8 +214,6 @@ used by the release scripts.
 ```bash
 cargo build --manifest-path crates/Cargo.toml -p unpeel-cli -p unpeel-host
 cargo build --manifest-path crates/unpeel-attach/Cargo.toml   # standalone crate
-cargo build --release --manifest-path crates/apps/Cargo.toml   # first-party Apps + App Kit (own workspace)
-bun run apps:link                                              # dev mode: link those builds into ~/.unpeel/apps/bin
 UNPEEL_HOME=/tmp/unpeel-dev crates/target/debug/unpeel serve  # isolated state
 cargo test --manifest-path crates/Cargo.toml --workspace
 crates/unpeel-cli/tests/run.sh          # the real-PTY case matrix (~8 min)

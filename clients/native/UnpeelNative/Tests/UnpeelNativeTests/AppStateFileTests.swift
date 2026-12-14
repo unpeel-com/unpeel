@@ -129,39 +129,21 @@ final class AppStateFileTests: XCTestCase {
         XCTAssertEqual(grants["manager"]?.role, .manage)
     }
 
-    func testDecodesAppOpenApprovalsAndSemanticPresentations() throws {
+    /// Older Hosts wrote App approvals and panel presentations; the
+    /// retired keys must not break decoding the rest of the file.
+    func testRetiredAppKeysDecodeHarmlessly() throws {
         let raw = Data("""
         {
           "projects": [{ "id": "p1", "name": "Project", "path": "/tmp/project" }],
           "presets": [],
-          "mcp_app_open_approvals": {
-            "caller-1": ["unpeel.app.design"]
-          },
-          "app_presentations": {
-            "version": 1,
-            "instances": [{
-              "id": "instance-1",
-              "app_id": "unpeel.app.design",
-              "companion_session_id": "companion-1"
-            }],
-            "presentations": [{
-              "id": "presentation-1",
-              "caller_session_id": "caller-1",
-              "instance_id": "instance-1",
-              "target": "panel",
-              "reveal_revision": 2
-            }]
-          }
+          "mcp_app_open_approvals": { "caller-1": ["unpeel.app.design"] },
+          "app_presentations": { "version": 1, "instances": [], "presentations": [] }
         }
         """.utf8)
 
         let state = try JSONDecoder().decode(AppStateFile.self, from: raw)
 
-        XCTAssertEqual(state.mcpAppOpenApprovals["caller-1"], ["unpeel.app.design"])
-        XCTAssertEqual(state.appPresentations?.version, 1)
-        XCTAssertEqual(state.appPresentations?.instances.first?.companionSessionID, "companion-1")
-        XCTAssertEqual(state.appPresentations?.presentations.first?.callerSessionID, "caller-1")
-        XCTAssertEqual(state.appPresentations?.presentations.first?.revealRevision, 2)
+        XCTAssertEqual(state.projects.map(\.id), ["p1"])
     }
 
     func testDecodesMcpDefaultAccessWithFallback() throws {

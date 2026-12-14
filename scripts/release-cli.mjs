@@ -509,15 +509,13 @@ const latestPath = resolve(tmp, 'latest.json')
 writeFileSync(latestPath, `${JSON.stringify(latest, null, 2)}\n`)
 wranglerPut(latestPath, `${channel}/cli/latest.json`, 'application/json; charset=utf-8', manifestCache)
 
-// The installer scripts and the App registry are published per channel too:
-// the release Worker (website repo) fetches them from R2 per request and only
-// falls back to its deploy-time copy when the channel has none. Placeholders
-// (__DEFAULT_CHANNEL__, __BASE_URL__, __APP__ …) stay in the uploaded text;
-// the Worker substitutes them per request as before.
+// The installer script is published per channel too: the release Worker
+// (website repo) fetches it from R2 per request and only falls back to its
+// deploy-time copy when the channel has none. Placeholders
+// (__DEFAULT_CHANNEL__, __BASE_URL__ …) stay in the uploaded text; the
+// Worker substitutes them per request as before.
 for (const [file, key, contentType] of [
-  ['scripts/install.sh', `${channel}/cli/install.sh`, 'text/x-shellscript; charset=utf-8'],
-  ['scripts/install-app.sh', `${channel}/cli/install-app.sh`, 'text/x-shellscript; charset=utf-8'],
-  ['protocol/app-registry.json', `${channel}/protocol/app-registry.json`, 'application/json; charset=utf-8']
+  ['scripts/install.sh', `${channel}/cli/install.sh`, 'text/x-shellscript; charset=utf-8']
 ]) {
   wranglerPut(resolve(repoRoot, file), key, contentType, manifestCache)
 }

@@ -328,9 +328,6 @@ private struct McpGrantFile: Decodable {
     }
 }
 
-/// Disk and bootstrap intentionally share one semantic App/pane envelope.
-typealias AppPresentationsFile = RemoteAppPresentationsFile
-
 /// What drives a session's automatic title — `session_title_mode` in
 /// app-state.json (state.rs `SessionTitleMode`). A user rename permanently
 /// wins in every mode; the session hosts read the knob live, so a change
@@ -397,12 +394,6 @@ struct AppStateFile: Decodable {
     /// `mcp_write_approvals` (state.rs) — user-approved write pairs,
     /// caller session id → approved target session ids. Absent ⇒ empty.
     let mcpWriteApprovals: [String: [String]]
-    /// `mcp_app_open_approvals` — user-approved App launch pairs, caller
-    /// session id → installed App ids. Absent ⇒ empty.
-    let mcpAppOpenApprovals: [String: [String]]
-    /// `app_presentations` — semantic Host bindings projected by each
-    /// Controller into its own local pane/detail layout.
-    let appPresentations: AppPresentationsFile?
     /// `computer_default_access` (state.rs) — the app-wide Computer MCP mode.
     /// Absent ⇒ ask (the shipped default); explicit junk ⇒ off.
     let computerDefaultAccess: ComputerAccess
@@ -460,8 +451,6 @@ struct AppStateFile: Decodable {
         case transcriptSettings = "transcript_settings"
         case mcpNonChildWriteAccess = "mcp_nonchild_write_access"
         case mcpWriteApprovals = "mcp_write_approvals"
-        case mcpAppOpenApprovals = "mcp_app_open_approvals"
-        case appPresentations = "app_presentations"
         case computerDefaultAccess = "computer_default_access"
         case computerApprovals = "computer_approvals"
         case browserApprovals = "browser_approvals"
@@ -520,12 +509,6 @@ struct AppStateFile: Decodable {
         mcpWriteApprovals = ((try? container.decodeIfPresent(
             [String: [String]].self, forKey: .mcpWriteApprovals
         )) ?? nil) ?? [:]
-        mcpAppOpenApprovals = ((try? container.decodeIfPresent(
-            [String: [String]].self, forKey: .mcpAppOpenApprovals
-        )) ?? nil) ?? [:]
-        appPresentations = (try? container.decodeIfPresent(
-            AppPresentationsFile.self, forKey: .appPresentations
-        )) ?? nil
         // Absent ⇒ ask (the shipped default); explicit junk parses to off so
         // a malformed value never silently broadens access.
         if let rawComputerAccess = ((try? container.decodeIfPresent(
@@ -846,53 +829,6 @@ struct HostedSessionRuntime: Decodable {
     }
 }
 
-/// Host-resolved installed Unpeel App identity (`active_app` in the
-/// manifest). The Host stamps it at spawn for App-launched sessions and
-/// maintains it from foreground observation, so native renders third-party
-/// App branding (name, tint) as data without a compiled catalog entry.
-/// Identity/presentation only — hook lifecycle events remain the sole source
-/// of busy/idle/attention.
-struct HostedAppIdentity: Codable, Hashable, Sendable {
-    let id: String
-    let name: String
-    /// `#RRGGBB`, validated Host-side.
-    let tint: String?
-    let spinnerTint: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, name, tint
-        case spinnerTint = "spinner_tint"
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        name = try container.decodeIfPresent(String.self, forKey: .name) ?? id
-        tint = try container.decodeIfPresent(String.self, forKey: .tint)
-        spinnerTint = try container.decodeIfPresent(String.self, forKey: .spinnerTint)
-    }
-
-    init(id: String, name: String, tint: String?, spinnerTint: String?) {
-        self.id = id
-        self.name = name
-        self.tint = tint
-        self.spinnerTint = spinnerTint
-    }
-
-    var tintColorHex: Int? {
-        Self.parseHex(tint) ?? Self.parseHex(spinnerTint)
-    }
-
-    var spinnerTintColorHex: Int? {
-        Self.parseHex(spinnerTint) ?? Self.parseHex(tint)
-    }
-
-    private static func parseHex(_ value: String?) -> Int? {
-        guard let value, value.hasPrefix("#"), value.count == 7 else { return nil }
-        return Int(value.dropFirst(), radix: 16)
-    }
-}
-
 struct HostedSessionManifest: Decodable {
     let session: SessionInfo
     let state: String
@@ -924,9 +860,6 @@ struct HostedSessionManifest: Decodable {
     /// manifests written by older Hosts continue to decode as generic
     /// terminals.
     let runtime: HostedSessionRuntime?
-    /// Host-resolved installed Unpeel App identity; nil for non-App sessions
-    /// and manifests from older Hosts.
-    let activeApp: HostedAppIdentity?
     /// Stable managed-runtime launch generation. Direct launches start at one
     /// and in-place agent restarts increment it; blank terminals stay at zero.
     let runtimeLaunchGeneration: UInt64
@@ -978,7 +911,6 @@ struct HostedSessionManifest: Decodable {
         case managedStoragePath = "managed_storage_path"
         case resumeFailureMarkers = "resume_failure_markers"
         case runtime
-        case activeApp = "active_app"
         case runtimeLaunchGeneration = "runtime_launch_generation"
         case runtimeLaunchPending = "runtime_launch_pending"
         case runtimeLaunchedAt = "runtime_launched_at"
@@ -1017,7 +949,6 @@ struct HostedSessionManifest: Decodable {
             [String].self, forKey: .resumeFailureMarkers
         ) ?? []
         runtime = try? container.decode(HostedSessionRuntime.self, forKey: .runtime)
-        activeApp = try? container.decode(HostedAppIdentity.self, forKey: .activeApp)
         runtimeLaunchGeneration = try container.decodeIfPresent(
             UInt64.self, forKey: .runtimeLaunchGeneration
         ) ?? 0
@@ -1087,11 +1018,6 @@ struct SessionEntry: Codable, Identifiable, Hashable, Sendable {
     /// first slice. Restart/fork/context and hook authority continue to use
     /// the stable launch binding (`command`).
     var activeRuntimeID: String? = nil
-    /// Host-resolved installed Unpeel App identity (manifest `active_app`,
-    /// or wire `activeAppID`/`activeAppName`/`activeAppTintHex` for remote
-    /// rows). Presentation data plus hook-authority evidence: an App reports
-    /// its own lifecycle, so its presence marks the session hook-owned.
-    var activeApp: HostedAppIdentity? = nil
     /// Host-owned transition after accepting Resume Agent and before the new
     /// foreground runtime is observable. Suppresses duplicate launch actions.
     var runtimeLaunchPending: Bool = false

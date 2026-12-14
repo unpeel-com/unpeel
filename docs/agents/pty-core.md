@@ -92,11 +92,7 @@ If the core consumed the launch file but its reply is lost or late (the
 client's 10 s wait expired), the client does **not** fall back — the file's
 absence proves the core owns the launch and a per-process spawn would
 double-host it. It logs `pty-core launch reply lost` and returns success;
-the Session is already coming up in the core. The first launch after a core
-starts can be slow because the preliminary manifest resolves App branding
-through the installed-App index, whose first build probes the login shell's
-PATH; the core warms that index at start so later launches reply in
-milliseconds (per-process Hosts pay that probe on every launch).
+the Session is already coming up in the core.
 
 ## Inside the core: the event-driven session loop (Round 2)
 

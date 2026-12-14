@@ -116,12 +116,6 @@ pub struct SessionRow {
     /// Host-observed foreground runtime. Display may follow this value, but
     /// hook authority and lifecycle verbs continue to use `command`.
     pub active_runtime_id: Option<String>,
-    /// Host-resolved installed Unpeel App identity (manifest `active_app`):
-    /// carries the App's name and tint as data, so App rows brand without a
-    /// compiled catalog entry. Presence also marks the session hook-owned —
-    /// an App reports its own lifecycle through the hook port — while
-    /// launch/resume verbs continue to use `command`.
-    pub active_app: Option<unpeel_core::session_host::ObservedAppIdentity>,
     /// Legacy terminal-replacing Resume, offered only after the hosted PTY
     /// has stopped and this exact agent conversation has durable resume state.
     pub resume_available: bool,
@@ -358,12 +352,7 @@ fn derive_hook_or_screen_status(
     // its live events latch (provider hook installs are global, and the
     // hosted shell exports the session's hook env, so a typed `claude`
     // reports like a launched one).
-    // An installed Unpeel App is hook-capable by construction: its status
-    // reporter posts lifecycle events to the hook port, and the Host only
-    // stamps `active_app` from its manifest. Detection alone still grants
-    // nothing — with no reported events the session simply stays neutral.
-    let hooks_own_activity =
-        uses_lifecycle_hooks || observed_uses_lifecycle_hooks || manifest.active_app.is_some();
+    let hooks_own_activity = uses_lifecycle_hooks || observed_uses_lifecycle_hooks;
     let anchor_start_event_to_output = lifecycle
         .map(|policy| policy.anchor_start_event_to_output)
         .unwrap_or(true);
@@ -787,7 +776,6 @@ pub fn scan_sidebar(
                 label,
                 command: manifest.session.command.clone(),
                 active_runtime_id,
-                active_app: running.then(|| manifest.active_app.clone()).flatten(),
                 resume_available,
                 resumable: resume_evidence,
                 resume_agent_available,
@@ -1310,15 +1298,6 @@ pub fn model_from_bridge(
                         active_runtime_id.as_deref(),
                     ),
                 active_runtime_id,
-                // The bridge payload predates App identity, but a bridged
-                // sidebar IS the local app's — read it from the same on-disk
-                // manifest the detected-URLs field uses.
-                active_app: if running {
-                    unpeel_core::session_host::load_manifest(&id)
-                        .and_then(|manifest| manifest.active_app)
-                } else {
-                    None
-                },
                 running,
                 status,
                 status_source: StatusSource::None,
@@ -1682,16 +1661,19 @@ fn mobile_presets(
     let mut wire_presets = Vec::new();
     let mut create_presets = Vec::new();
     if let Some(state) = app_state {
-        for preset in state.presets.iter().filter(|preset| preset.enabled) {
+        // Disabled commands stay listed so Controllers can turn them back on;
+        // `enabled` keeps them out of launch menus and default selection.
+        for preset in &state.presets {
             wire_presets.push(serde_json::json!({
                 "id": preset.id, "label": preset.label, "command": preset.command,
                 "projectID": preset.project_id,
-                "enabled": true, "quickLaunch": preset.quick_launch, "isDefault": false,
+                "enabled": preset.enabled, "quickLaunch": preset.quick_launch,
+                "isDefault": false,
             }));
             create_presets.push(HostCreatePreset {
                 id: preset.id.clone(),
                 command: preset.command.clone(),
-                enabled: true,
+                enabled: preset.enabled,
                 project_id: preset.project_id.clone(),
             });
         }
@@ -1774,13 +1756,6 @@ pub fn mobile_snapshot(
     fn provider_id(command: &str) -> Option<&'static str> {
         crate::runtime_presentation::legacy_slug(command)
     }
-    /// An installed App's manifest-resolved tint wins over the command-keyed
-    /// catalog lookup, which cannot know third-party Apps.
-    fn app_spinner_hex(row: &SessionRow) -> Option<u32> {
-        let app = row.active_app.as_ref()?;
-        let hex = app.spinner_tint.as_deref().or(app.tint.as_deref())?;
-        u32::from_str_radix(hex.strip_prefix('#')?, 16).ok()
-    }
     fn spinner_hex(command: &str) -> Option<u32> {
         crate::runtime_presentation::spinner_tint_hex(command)
     }
@@ -1861,23 +1836,6 @@ pub fn mobile_snapshot(
                 if let Some(runtime_id) = row.active_runtime_id.as_deref() {
                     obj.insert("activeRuntimeID".into(), runtime_id.into());
                 }
-                // Installed-App identity travels as data: a Controller has no
-                // compiled catalog entry for a third-party App, so name and
-                // tint arrive resolved. Additive; old Controllers ignore it.
-                // Field shape matches the native Host's summary exactly (one
-                // protocol for both Host kinds).
-                if let Some(app) = row.active_app.as_ref() {
-                    obj.insert("activeAppID".into(), app.id.clone().into());
-                    obj.insert("activeAppName".into(), app.name.clone().into());
-                    if let Some(hex) = app
-                        .tint
-                        .as_deref()
-                        .or(app.spinner_tint.as_deref())
-                        .and_then(|tint| u32::from_str_radix(tint.strip_prefix('#')?, 16).ok())
-                    {
-                        obj.insert("activeAppTintHex".into(), hex.into());
-                    }
-                }
                 // A phone owns this Session's PTY grid (`resize-desktop`).
                 // Additive: a desktop Controller letterboxes its surface to
                 // the same grid and offers "fit to desktop". Same field
@@ -1905,7 +1863,7 @@ pub fn mobile_snapshot(
                 obj.insert("providerID".into(), id.into());
             }
             if let Some(hex) =
-                app_spinner_hex(row).or_else(|| spinner_hex(row.presentation_command()))
+                spinner_hex(row.presentation_command())
             {
                 obj.insert("spinnerColorHex".into(), hex.into());
             }
@@ -2090,28 +2048,17 @@ pub fn mobile_snapshot(
     }
     unpeel_core::session_ops::attach_mixed_session_order_fields(&mut projects);
 
-    let (mut presets, mut create_presets) = mobile_presets(app_state.as_ref(), overlay);
+    let (mut presets, create_presets) = mobile_presets(app_state.as_ref(), overlay);
 
     let workspace_state = unpeel_core::app_state::load().unwrap_or_else(|_| serde_json::json!({}));
     let mut workspace_settings =
         unpeel_core::controller_host::wire_workspace_settings(&workspace_state);
-    let agents = unpeel_core::plugins::agents_wire();
-    let apps = unpeel_core::app_installer::catalog_wire();
-    unpeel_core::plugins::project_presets(
-        &workspace_state,
-        &agents,
-        &apps,
-        &mut presets,
-        &mut create_presets,
-    );
+    let agents = unpeel_core::agent_presets::agents_wire();
+    unpeel_core::agent_presets::mark_defaults(&mut presets);
     workspace_settings["availableAgents"] = agents;
     workspace_settings["mcpShimPath"] =
         serde_json::json!(unpeel_core::integrations::install::mcp_shim_path().to_string_lossy());
     let openers = unpeel_core::controller_host::wire_openers(&workspace_state);
-    let app_presentations = unpeel_core::app_presentations::controller_app_presentations_wire()
-        .unwrap_or_else(
-            |_| serde_json::json!({ "version": 1, "instances": [], "presentations": [] }),
-        );
     let experimental_worktrees_enabled = workspace_settings
         .get("experimentalSettings")
         .and_then(|settings| settings.get("worktrees"))
@@ -2139,7 +2086,7 @@ pub fn mobile_snapshot(
             // as the machine. The pairing invitation and the Bonjour
             // service reuse this name, so a phone's Workspaces list and
             // another Mac's Nearby list show it too.
-            "macName": crate::app_context::advertised_host_name(overlay),
+            "macName": crate::workspace_name::advertised_host_name(overlay),
             "folders": folders,
             "projects": projects,
             "presets": presets,
@@ -2147,10 +2094,7 @@ pub fn mobile_snapshot(
             // Additive: current behavior knobs so Controllers can show them
             // before editing through `settings.workspace.set`.
             "workspaceSettings": workspace_settings,
-            "availableApps": apps,
-            "installedApps": unpeel_core::app_installer::installed_wire(),
             "openers": openers,
-            "appPresentations": app_presentations,
             "experimentalWorktreesEnabled": experimental_worktrees_enabled,
             "hostTintHue": host_tint_hue,
             "hostDeviceKind": if cfg!(target_os = "linux") { "linux" } else { "unknown" },
@@ -2248,7 +2192,6 @@ mod tests {
             label: id.into(),
             command: "claude".into(),
             active_runtime_id: None,
-            active_app: None,
             resume_available: !running,
             resumable: true,
             resume_agent_available: running,
@@ -2745,7 +2688,6 @@ mod tests {
             label: "Session".into(),
             command: "claude".into(),
             active_runtime_id: None,
-            active_app: None,
             resume_available: false,
             resumable: true,
             resume_agent_available: true,
@@ -2801,7 +2743,6 @@ mod tests {
             label: "Terminal".into(),
             command: String::new(),
             active_runtime_id: Some("claude".into()),
-            active_app: None,
             resume_available: false,
             resumable: false,
             resume_agent_available: false,
@@ -2843,64 +2784,8 @@ mod tests {
     }
 
     #[test]
-    fn app_session_wire_metadata_carries_resolved_identity_and_tint() {
-        let row = SessionRow {
-            id: "design".into(),
-            host_started_at: None,
-            project_id: "project".into(),
-            label: "Design".into(),
-            command: "/opt/bin/unpeel-design".into(),
-            active_runtime_id: Some("unpeel.app.design".into()),
-            active_app: Some(unpeel_core::session_host::ObservedAppIdentity {
-                id: "unpeel.app.design".into(),
-                name: "Unpeel Design".into(),
-                tint: Some("#8B5CF6".into()),
-                spinner_tint: None,
-            }),
-            resume_available: false,
-            resumable: false,
-            resume_agent_available: false,
-            running: true,
-            status: Status::Busy,
-            status_source: StatusSource::None,
-            program_status: None,
-            created_at: 1,
-            pinned: false,
-            unread: false,
-            latest_alert_body: None,
-            cwd: "/tmp".into(),
-            activity_at: 2,
-            group_id: "project".into(),
-            detected_local_urls: Vec::new(),
-        };
-        let model = SidebarModel {
-            rows: vec![row],
-            items: vec![SidebarItem::Session(0)],
-            expired: Vec::new(),
-        };
-        let snapshot = mobile_snapshot(&model, None, &std::collections::HashSet::new(), None);
-        let summary = &snapshot.bootstrap["sessions"][0];
-        // Identity and tint travel resolved — no Controller catalog entry
-        // exists for a third-party App — and the manifest tint wins the
-        // spinner color over the (missing) catalog lookup.
-        assert_eq!(summary["activeAppID"], "unpeel.app.design");
-        assert_eq!(summary["activeAppName"], "Unpeel Design");
-        assert_eq!(summary["activeAppTintHex"], 0x8B5CF6);
-        assert_eq!(summary["spinnerColorHex"], 0x8B5CF6);
-        // The launch cwd travels additively so a Controller pane can resolve
-        // cmd-clicked relative paths against it.
-        assert_eq!(summary["cwd"], "/tmp");
-    }
-
-    #[test]
-    fn mobile_summary_projects_latest_app_alert_copy_and_recency() {
-        let mut row = recent_test_row("usage", Status::Idle, true, 20, false);
-        row.active_app = Some(unpeel_core::session_host::ObservedAppIdentity {
-            id: "unpeel.app.usage".into(),
-            name: "Usage".into(),
-            tint: None,
-            spinner_tint: None,
-        });
+    fn mobile_summary_projects_latest_alert_copy_and_recency() {
+        let row = recent_test_row("usage", Status::Idle, true, 20, false);
         let session_id = row.id.clone();
         let model = SidebarModel {
             rows: vec![row],

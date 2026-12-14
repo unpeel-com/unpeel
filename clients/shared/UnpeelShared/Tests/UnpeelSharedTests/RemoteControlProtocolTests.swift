@@ -24,109 +24,34 @@ final class RemoteControlProtocolTests: XCTestCase {
         // Pane grouping is an additive sidebar projection. Older Controllers
         // omit it and the phone keeps the legacy flat Session list.
         XCTAssertNil(decoded.paneGroups)
-        XCTAssertNil(decoded.availableApps)
-        XCTAssertNil(decoded.installedApps)
         XCTAssertNil(decoded.openers)
-        XCTAssertNil(decoded.appPresentations)
     }
 
-    func testBootstrapRoundTripsAppCatalogAndTypedOpeners() throws {
-        let markdown = RemoteAppSummary(
-            id: "unpeel.app.markdown",
-            name: "Markdown",
-            command: "unpeel-markdown",
-            mediaTypes: ["text/markdown"],
-            fileExtensions: ["md": "text/markdown"],
-            resourceKinds: ["folder"],
-            defaultFor: ["file:text/markdown"],
-            installed: true
-        )
+    func testBootstrapRoundTripsTypedOpenersAndIgnoresRetiredAppFields() throws {
         let snapshot = RemoteBootstrapSnapshot(
             folders: [],
             projects: [],
             presets: [],
-            availableApps: [markdown],
-            installedApps: [markdown],
-            openers: ["file:text/markdown": "app:unpeel.app.markdown"],
-            appPresentations: RemoteAppPresentationsFile(
-                version: 1,
-                instances: [.init(
-                    id: "instance-1",
-                    appID: markdown.id,
-                    companionSessionID: "companion-1"
-                )],
-                presentations: [.init(
-                    id: "presentation-1",
-                    callerSessionID: "caller-1",
-                    instanceID: "instance-1",
-                    target: "panel",
-                    revealRevision: 2
-                )]
-            ),
+            openers: ["file:text/markdown": "editor"],
             sessions: [],
             capturedAtUnixMs: 42
         )
-        let decoded = try roundTrip(snapshot)
-        XCTAssertEqual(decoded.availableApps, [markdown])
-        XCTAssertEqual(decoded.installedApps, [markdown])
-        XCTAssertEqual(
-            decoded.openers?["file:text/markdown"],
-            "app:unpeel.app.markdown"
-        )
-        XCTAssertEqual(RemoteAppSummary.mediaType(forPath: "/tmp/README.MD", in: [markdown]), "text/markdown")
-        XCTAssertTrue(markdown.handles(selector: "file:text/markdown"))
-        XCTAssertTrue(markdown.handles(selector: "resource:folder"))
-        XCTAssertEqual(
-            decoded.appPresentations?.instances.first?.companionSessionID,
-            "companion-1"
-        )
-        XCTAssertEqual(
-            decoded.appPresentations?.presentations.first?.revealRevision,
-            2
-        )
+        XCTAssertEqual(try roundTrip(snapshot).openers?["file:text/markdown"], "editor")
+
+        // Older Hosts still send the retired App catalog, App presentations,
+        // and per-Session App branding; a current Controller ignores them.
+        let json = #"""
+        {"protocolVersion":1,"folders":[],"projects":[],"presets":[{"id":"p","label":"Markdown","command":"unpeel-markdown","enabled":true,"quickLaunch":false,"isDefault":true,"pluginID":"unpeel.app.markdown"}],"sessions":[],"capturedAtUnixMs":1,
+         "availableApps":[{"id":"unpeel.app.markdown","name":"Markdown","command":"unpeel-markdown","installed":true}],
+         "appPresentations":{"version":1,"instances":[],"presentations":[]}}
+        """#
+        let decoded = try JSONDecoder().decode(RemoteBootstrapSnapshot.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.presets.map(\.id), ["p"])
     }
 
-    func testAppIconsResolveFromTheHostCatalogByIDAndByCommand() throws {
-        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 208 128\"><path d=\"M0 0h1v1H0z\"/></svg>"
-        let json = try JSONSerialization.data(withJSONObject: [
-            "id": "unpeel.app.markdown",
-            "name": "Markdown",
-            "command": "unpeel-markdown",
-            "iconSvg": svg,
-            "installed": true,
-        ])
-        let app = try JSONDecoder().decode(RemoteAppSummary.self, from: json)
-        XCTAssertEqual(app.iconSvg, svg)
-        UnpeelAppIconCatalog.update([app])
-        defer { UnpeelAppIconCatalog.update([]) }
-
-        let byID = UnpeelToolIcon.resolving(appID: "unpeel.app.markdown", providerID: nil, command: "")
-        XCTAssertEqual(byID.kind, .app)
-        XCTAssertEqual(byID.svgSource, svg)
-        XCTAssertTrue(byID.isTemplate)
-
-        // A Host launch names the absolute installed binary and quotes it.
-        let byCommand = UnpeelToolIcon.resolving(
-            providerID: nil,
-            command: "'/Users/me/.unpeel/apps/bin/unpeel-markdown' '/tmp/README.md'"
-        )
-        XCTAssertEqual(byCommand.id, byID.id)
-        XCTAssertEqual(UnpeelToolIcon.resolving(providerID: nil, command: "unpeel-markdown").id, byID.id)
-
-        // Runtime art still wins, and an unknown command stays the terminal.
+    func testToolIconsResolveRuntimeArtOtherwiseTheTerminal() {
         XCTAssertEqual(UnpeelToolIcon.resolving(providerID: nil, command: "claude").kind, .agent)
-        XCTAssertEqual(UnpeelToolIcon.resolving(providerID: nil, command: "unpeel-nope").id, "terminal")
-    }
-
-    func testAppSummaryDefaultsNewHandlerFieldsFromOlderHosts() throws {
-        let json = #"{"id":"unpeel.app.markdown","name":"Markdown","command":"unpeel-markdown","mediaTypes":["text/markdown"],"installed":true}"#
-        let app = try JSONDecoder().decode(RemoteAppSummary.self, from: Data(json.utf8))
-        XCTAssertEqual(app.fileExtensions, [:])
-        XCTAssertEqual(app.resourceKinds, [])
-        XCTAssertEqual(app.defaultFor, [])
-        XCTAssertNil(app.version)
-        XCTAssertNil(app.installedVersion)
-        XCTAssertFalse(app.updateAvailable)
+        XCTAssertEqual(UnpeelToolIcon.resolving(providerID: nil, command: "unpeel-markdown").id, "terminal")
     }
 
     func testBootstrapRoundTripsSidebarPaneGroups() throws {

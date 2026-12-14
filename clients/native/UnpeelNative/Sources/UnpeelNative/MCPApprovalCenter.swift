@@ -34,8 +34,6 @@ struct PendingMcpApproval: Identifiable, Equatable {
         case browser
         /// First computer action of a session under Ask.
         case computer
-        /// First launch of one installed App by this session.
-        case appOpen = "app-open"
     }
 
     let id: String
@@ -43,9 +41,6 @@ struct PendingMcpApproval: Identifiable, Equatable {
     let callerSessionID: String
     /// Write approvals only: the session being written into.
     let targetSessionID: String?
-    /// App-open approvals only: the installed App being launched.
-    let targetAppID: String?
-    let targetAppName: String?
     let requestedAt: Date
 
     /// Session that should show the in-pane prompt and the attention badge.
@@ -169,8 +164,6 @@ extension UnpeelStore {
                 kind: kind,
                 callerSessionID: item.callerSessionID,
                 targetSessionID: item.targetSessionID,
-                targetAppID: nil,
-                targetAppName: nil,
                 requestedAt: Date(
                     timeIntervalSince1970: Double(item.requestedAtUnixMs) / 1_000
                 )
@@ -340,13 +333,6 @@ extension UnpeelStore {
                     + "they show. It won't move your cursor or steal focus. Allowing "
                     + "remembers this session until it is removed — manage approvals in "
                     + "Settings ▸ Computer."
-            )
-        case .appOpen:
-            let appName = approval.targetAppName ?? approval.targetAppID ?? "an App"
-            return (
-                "Allow “\(sessionDisplayName(approval.callerSessionID))” to open \(appName)?",
-                "The App runs in a hosted companion process and can appear as a panel "
-                    + "beside this agent. Allowing remembers this App for this session."
             )
         }
     }

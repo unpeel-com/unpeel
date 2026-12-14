@@ -94,7 +94,7 @@ in the serve `ActivityEngine`, `observedForegroundIdentities` in
 speak for its replacement, and an old Claude latch never crosses to a later
 Codex in the same shell. Observation never installs anything: hooks come
 from the runtime's Unpeel integration, which the user installs once per Host
-(`unpeel integrations install`, Settings ▸ Agents ▸ Install integration) into the
+(`unpeel integrations install`, Settings ▸ Commands ▸ Install integration) into the
 provider's own global configuration, so a hand-typed agent reports through
 hooks exactly when that integration is installed — the same as a preset
 launch. The first sighting after an engine/app start is
@@ -118,10 +118,6 @@ Hook-driven sessions:
   a completion notification.
 - `StopCancelled` is a provider-confirmed cancellation: it settles activity
   and suppresses late attention/completion hooks until the next opening hook.
-- An installed App may separately POST a bounded `alert` to
-  `/notify/<session_id>`. This appends shared Recent/unread activity and may
-  deliver macOS/phone notifications, but it never enters this lifecycle
-  reducer, changes busy/idle/attention, or updates `last-hook-event.json`.
 - Known hook-capable tools (Claude, Codex, Cline, Cursor Agent, Grok, Kimi,
   Kiro, OpenCode, Amp, Gemini, Copilot) do not use raw output growth to enter busy while waiting for
   the first hook event. This avoids false spinners when a full-screen TUI

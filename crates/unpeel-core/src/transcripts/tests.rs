@@ -84,7 +84,6 @@ fn test_manifest(command: &str) -> HostedSessionManifest {
         managed_storage_path: None,
         resume_failure_markers: Vec::new(),
         runtime: None,
-        active_app: None,
         runtime_launch_generation: u64::from(!command.trim().is_empty()),
         runtime_launch_pending: false,
         runtime_launched_at: (!command.trim().is_empty()).then_some(1),

@@ -619,7 +619,6 @@ public final class RemotePreviewStore {
         selectWorkspaceOverride: ((String) async throws -> RemoteWorkspaceSelectResponse)? = nil,
         defaults: UserDefaults = .standard
     ) {
-        UnpeelAppIconCatalog.update(snapshot.availableApps ?? [])
         self.snapshot = snapshot
         self.client = client
         self.createSessionOverride = createSessionOverride
@@ -1030,7 +1029,6 @@ public final class RemotePreviewStore {
             capturedAtUnixMs: capturedAtUnixMs
         )
         if !Self.snapshotContentEqual(snapshot, next) {
-            UnpeelAppIconCatalog.update(next.availableApps ?? [])
             snapshot = next
             sidebarTree = IOSSidebarProjectTree(snapshot: next)
             projectsByID = Dictionary(uniqueKeysWithValues: next.projects.map { ($0.id, $0) })
@@ -1055,10 +1053,7 @@ public final class RemotePreviewStore {
             projects: source.projects,
             presets: source.presets,
             workspaceSettings: source.workspaceSettings,
-            availableApps: source.availableApps,
-            installedApps: source.installedApps,
             openers: source.openers,
-            appPresentations: source.appPresentations,
             sessions: sessions,
             capturedAtUnixMs: capturedAtUnixMs ?? source.capturedAtUnixMs,
             paneGroups: source.paneGroups,
@@ -1172,10 +1167,7 @@ public final class RemotePreviewStore {
             projects: projects,
             presets: snapshot.presets,
             workspaceSettings: snapshot.workspaceSettings,
-            availableApps: snapshot.availableApps,
-            installedApps: snapshot.installedApps,
             openers: snapshot.openers,
-            appPresentations: snapshot.appPresentations,
             sessions: sessions,
             capturedAtUnixMs: snapshot.capturedAtUnixMs,
             paneGroups: snapshot.paneGroups,
@@ -1190,7 +1182,6 @@ public final class RemotePreviewStore {
             hostDeviceModel: snapshot.hostDeviceModel,
             hostWorkspaces: snapshot.hostWorkspaces
         )
-        UnpeelAppIconCatalog.update(next.availableApps ?? [])
         snapshot = next
         sidebarTree = IOSSidebarProjectTree(snapshot: next)
     }
@@ -1483,7 +1474,6 @@ public final class RemotePreviewStore {
             // only content changes are adopted.
             if !Self.snapshotContentEqual(snapshot, remote) {
                 RefreshDiagnostics.log("snapshot APPLIED (\(remote.sessions.count) sessions)")
-                UnpeelAppIconCatalog.update(remote.availableApps ?? [])
                 snapshot = remote
                 sidebarTree = IOSSidebarProjectTree(snapshot: remote)
                 projectsByID = Dictionary(uniqueKeysWithValues: remote.projects.map { ($0.id, $0) })
@@ -1735,10 +1725,7 @@ public final class RemotePreviewStore {
             && a.folders == b.folders
             && a.projects == b.projects
             && a.presets == b.presets
-            && a.availableApps == b.availableApps
-            && a.installedApps == b.installedApps
             && a.openers == b.openers
-            && a.appPresentations == b.appPresentations
             && a.paneGroups == b.paneGroups
             && a.pendingApprovals == b.pendingApprovals
             // Chrome-wide tint — must publish so a Mac-side App color change

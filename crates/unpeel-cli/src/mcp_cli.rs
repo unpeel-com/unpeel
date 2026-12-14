@@ -329,24 +329,6 @@ pub fn agents(args: &[String]) -> i32 {
     )
 }
 
-pub fn skills(args: &[String]) -> i32 {
-    family(
-        "skills",
-        args,
-        "usage: unpeel skills <action> [key=value ...]",
-    )
-}
-
-/// `unpeel apps describe|search|context …` (list/install/update/link stay
-/// with the installer verb).
-pub fn apps(args: &[String]) -> i32 {
-    family(
-        "apps",
-        args,
-        "usage: unpeel apps describe|search|context [key=value ...]",
-    )
-}
-
 /// Whether this process runs inside a hosted Unpeel session, in which case
 /// writes to other sessions must go through the cooperative policy.
 pub fn inside_session() -> bool {

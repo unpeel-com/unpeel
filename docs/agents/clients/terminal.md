@@ -93,8 +93,8 @@ escaped-space paths, Unicode names, dotfiles, `:line:column`, and `#Lline`
 references are supported. Native URL/OSC 8 targets take precedence over
 file-shaped labels, and `file://` targets use the same file opener routing.
 
-All workspaces on this Mac check file existence and fall back to the selected
-editor for file types without an App handler. True remote paths stay on the
+All workspaces on this Mac check file existence and open files with the
+chosen opener (the editor or the system default). True remote paths stay on the
 Host: no Controller filesystem lookup or home-directory expansion. Web links
 use one URL sanitizer/opener for both terminal transports; balanced URL
 parentheses and query punctuation survive cleanup.

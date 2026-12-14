@@ -1,6 +1,6 @@
 {
-  // Cloudflare account + R2 bucket for the CLI/App release publishers
-  // (scripts/release-cli.mjs, scripts/release-app.mjs). Only publishing
+  // Cloudflare account + R2 bucket for the release publishers
+  // (scripts/release-cli.mjs, scripts/publish-cloudflare-release.mjs). Only publishing
   // coordinates live here — no Worker, routes, or bindings; the release
   // Worker itself is deployed from the website repo. Credentials come from
   // the operator's wrangler login, never from this file.

@@ -5,15 +5,13 @@
 Preset model (`Preset` in `crates/unpeel-core/src/state.rs`):
 
 - `id`, `label`, `command`, `project_id` (optional), `enabled`, `quick_launch`.
-  `enabled` remains encoded for compatibility with older clients, but the
-  native app's preset product is present-or-deleted and treats every stored
-  global preset as enabled.
+  `enabled` turns a command off without deleting it: a disabled command is
+  kept and editable but is not offered by launchers or preset starts.
 
 Where presets are stored (since the overlay migration, 2026-08-08):
 
 - **`~/.unpeel/app-state.json` `presets` is the single source of truth — the
-  array order defines command order within each plugin.** `plugin_order`
-  defines the plugin rows. Both UIs read and write the shared file: the app
+  array order is the command order.** Both UIs read and write the shared file: the app
   edits it through `PresetStateFile.swift` (raw-JSON read-modify-write that
   preserves unmodelled keys, atomic temp+rename — the Swift twin of the Rust
   `app_state::edit`), and the CLI (`unpeel presets`) through `app_state::edit`.
@@ -39,114 +37,56 @@ Where presets are stored (since the overlay migration, 2026-08-08):
 
 Quick preset selection rules (`Presets.swift`):
 
-- Any non-empty command can be marked `quick_launch` (`sanitized()` mirrors the Host's `sanitize_preset_quick_launch`): catalog agents follow their descriptor flag, Apps and plain custom commands get their own chip (custom ones keyed `custom:<preset id>`, drawn with the terminal glyph and named after the label). Only the blank-terminal pseudo-preset is excluded.
-- Quick access is selected once per agent or App. The
-  sidebar strip shows **one chip per agent or App** (`collectQuickPresetGroups` →
+- Any non-empty command can be marked `quick_launch` (`sanitized()` mirrors the Host's `sanitize_preset_quick_launch`): catalog agents follow their descriptor flag, and plain custom commands get their own chip (keyed `custom:<preset id>`, drawn with the terminal glyph and named after the label). Only the blank-terminal pseudo-preset is excluded.
+- Quick access is selected once per agent. The
+  sidebar strip shows **one chip per agent** (`collectQuickPresetGroups` →
   `QuickPresetGroup`): one command launches directly; multiple commands
   render the chip as a dropdown menu
   (`QuickPresetMenuChip` in `SidebarView.swift`).
 - A blank-terminal pseudo-preset (`command == ""`) launches a plain shell instead of an agent CLI.
 
-### Agents and Plugins
+### Commands
 
 GitHub sign-in and Git identity live in Settings → Git; see [Git settings](git-settings.md).
 
-`PluginSettingsPanel` is one list implementation with two scopes: Settings ▸
-**Agents** (agent CLIs and custom commands) and Settings ▸ **Plugins** (Unpeel
-Apps under their user-facing name). Both combine installation, activation, and
-launch command editing for the selected Host, including local loopback, over
-one shared `plugin_order` (reordering a page moves only its rows). Rows sit
-under Active, Inactive, and Available to install; each row aligns its icon,
-commands, and controls in columns with a 5-point gap between rows. The name
-is available on icon hover and to accessibility. The default Overview shows
-installed rows (all plugins on the Plugins page); the Not Installed filter
-shows what the Host can install, and empty sections are hidden. Commands edit
-inline; the "+" shown on command hover inserts another command below. Each
-agent or plugin has one cursor-shaped Quick Launch toggle for all its
-commands. New variants inherit that choice. Controls appear in this order:
-Install integration (agents), Install/Update, Quick Launch, activation, and the details
-chevron (agents). Plugins show their installed version, or the available
-catalog version when uninstalled, beside the command column. Uninstalled rows
-show only Install at the far right. Single-command rows are 36 points tall;
-additional commands expand only the command column and row height. The legacy
-Presets, Agents & Apps, and MCP Settings routes redirect to Agents; the
-Sessions use and Browser use routes redirect to Agent access.
+Settings ▸ **Commands** is the presets list for the selected Host, including
+local loopback: one row per saved global command, in the `presets` array
+order. Commands are added, edited, reordered, starred for Quick Launch,
+turned on or off (`enabled`), and removed through `settings.presets.set`;
+the shared preset array stays the single truth and preserves unknown fields
+and legacy project rows. The older Agents, Plugins, Presets, Agents & Apps,
+and MCP Settings routes open Commands; the Sessions use and Browser use
+routes open Agent access.
 
-The Agents page owns the per-agent **Unpeel integration** (hooks + the
-`unpeel` MCP server registered in the CLI's own configuration, once per
-Host). A row-level **Install integration** runs the Host's `integrations.install`
-verb; an installed row shows a checkmark. The expanded row states the integration state,
-what the installer edits (the runtime package's `integrationSummary`), what
-the agent can do with and without it (hooks are the busy/idle authority; a
-runtime with declared screen rules reads busy/idle from the screen without
-it; detection alone grants identity), a Reinstall action, and the
-provider's own MCP registration command for hand setup. A dismissible banner
-at the top offers to install every missing integration at once (the
-dismissal is a per-Mac UserDefaults convenience; row buttons never hide). "Manual setup" at the bottom shows the Host's shim path and the
-CLI verb. The Plugins page links to Appearance ▸ Open resources, where file
-openers are chosen next to the editor.
+A command whose executable is a known agent (it matches an entry in
+bootstrap's `workspaceSettings.availableAgents`) shows that agent's **Unpeel
+integration** (hooks + the `unpeel` MCP server registered in the CLI's own
+configuration, once per Host) inline: whether one exists
+(`integrationInstallable`), whether it is installed (`integrationInstalled`),
+what the installer edits (`integrationSummary`), and the provider's own
+registration command for hand setup (`integrationManualCommand`, with the
+Host's `mcpShimPath`). Its **Install integration** runs the Host's
+`integrations.install` verb. Hooks are the busy/idle authority; a runtime
+with declared screen rules reads busy/idle from the screen without them, and
+detection alone grants identity.
 
-- **Host inventory:** bootstrap `workspaceSettings.availableAgents` reports
-  installed agent binaries and the Host catalog's install commands. App metadata
-  uses `availableApps`. Controllers never infer remote installation from local
-  PATH. Install and Update run in a terminal on the selected Host.
-  Installed agents use their runtime's dedicated update recipe when supplied;
-  Claude uses its native installer for new installs and `claude update` for
-  existing installs, avoiding npm overwriting a native launcher.
-- **Activation:** `settings.plugins.set` advertises the additive
-  `pluginActivation: {id, active}` patch on `/mobile/workspace-settings`.
-  `app-state.json` stores `plugin_activation`, keyed by catalog identity (custom
-  commands use `preset:<id>`). Missing entries mean active. Updates merge under
-  the shared file lock and announce through the state bus. Deactivation preserves
-  commands, quick-launch choices, binaries, and running sessions. It removes
-  launch choices and excludes Apps from App/MCP discovery and resource opens.
-- **Defaults:** both Host implementations call `plugins::project_presets`.
-  Installed agents and Apps without saved commands receive a generated default.
-  Editing it materializes a saved preset. Adding a variant preserves the default;
-  the first global command per plugin is the default. Deleting the last saved
-  command restores the generated one. Activation hides the whole plugin.
-- **Order:** `settings.plugins.order` advertises `pluginOrder: [id, ...]` on the
-  workspace-settings route, stored as `plugin_order`. Preset rows carry optional
-  `pluginID`. Commands stay grouped in plugin order, with their saved array order
-  inside each group. Reordering a filtered subset preserves hidden entries and
-  unknown identities. The native list uses a detached drag card, sidebar spring
-  motion, variable-height slots, cancellation, and edge auto-scroll. Only leaf row
-  modifiers observe drag state; the full settings pane never rebuilds on
-  insertion changes. The gap stays open until the card lands, then order and
-  offsets swap in one transaction without animation. Toggle
-  changes animate the same row between Active and Inactive. Reduced Motion is
-  respected. Move Up/Down accessibility actions provide a drag alternative.
-- **Commands:** editing, adding variants, making a command the default, and Quick
-  Launch use `settings.presets.set`. The shared preset array remains the single
-  truth, preserving unknown fields and legacy project rows.
-- **Compatibility:** older Hosts retain supported operations. Clients check each
-  advertised capability and require a Host update for unsupported controls.
+Unpeel does not install agent CLIs: commands run exactly as typed, and the
+user installs the CLIs themselves. `availableAgents` still reports whether
+each agent's binary is installed on the Host (never inferred from local
+PATH). The Plugins page, plugin activation (`plugin_activation`,
+`settings.plugins.set`), plugin order (`plugin_order`,
+`settings.plugins.order`), and the update checks
+(`settings.plugins.updates.read`, `GET /mobile/plugin-updates`) were removed
+with Unpeel Apps. A one-time Host migration folded them into the presets
+array: generated agent defaults became saved presets, the stored plugin order
+became the array order, and deactivated entries became `enabled: false`.
 
 Legacy UserDefaults preset migration and first-run usage seeding continue to
 fold into the shared file once; no new Controller-side preset overlay is added.
-
-Install and Update open a live Host terminal below the Agents or Plugins list.
-Update is shown only after a successful Host check finds a newer release.
-Opening this pane starts `settings.plugins.updates.read` on
-`GET /mobile/plugin-updates`; bootstrap never starts probes or network work.
-The Host caches results for 15 minutes by installation identity, invalidates
-them when a binary/record changes, and limits checks to three at a time.
-Release Apps compare their recorded archive digest to the channel's latest
-checksum; agent version probes and upstream metadata come from their runtime
-packages. Linked builds, unknown versions, and failed checks do not offer an
-update. Closing Settings cancels polling; all checks remain scoped to the Host.
-The installer is a regular background-created session; Settings and the current
-workspace selection stay open. A separate presentation owner keeps its terminal
-stream alive across workspace refreshes. Hiding it only unmounts the pane; the
-session remains available in the workspace. App actions run the Host's
-`unpeel apps install/update` command through that same terminal. The Host
-publishes the absolute installer command in `availableApps[].installCommand`,
-using its bundled sibling CLI so shell PATH changes cannot select an older CLI.
 
 The preset wire carries optional `projectID` for legacy rows. Controllers show
 only global rows; editing, removing, and reordering global commands preserve
 project overrides, including overrides that reuse a global preset ID.
 
-For a private-home UI snapshot, combine `UNPEEL_SNAPSHOT` and
-`UNPEEL_OPEN_SETTINGS=agentsApps` with `UNPEEL_TEST_SETTINGS_COMMAND=<command>`
-to exercise the embedded terminal through the real Host session path.
+For a private-home UI snapshot, combine `UNPEEL_SNAPSHOT` with
+`UNPEEL_OPEN_SETTINGS=agents` to open Settings ▸ Commands.

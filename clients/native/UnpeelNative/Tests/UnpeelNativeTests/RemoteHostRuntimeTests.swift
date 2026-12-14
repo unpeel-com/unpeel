@@ -72,110 +72,25 @@ final class RemoteHostRuntimeTests: XCTestCase {
         runtime.disconnect()
     }
 
-    func testUpdateReadsRequireCapabilityAndRejectResultsAfterDisconnect() async throws {
+    func testPresetEnabledPatchGoesToSelectedHostAndCapabilityIsAdvertisedSeparately() async throws {
         let backend = ControlledRemoteBackend()
         let runtime = makeRuntime(backend: backend)
         runtime.connectSSH(target: "ssh://host", expectedHostID: "host")
         await waitUntil { await backend.bootstrapCount == 1 }
         await backend.resolveBootstrap(.success(makeSnapshot(capabilities: [
             "host.bootstrap", "session.input.write", "session.output.read",
-            RemoteControlProtocol.pluginUpdatesCapability,
+            RemoteControlProtocol.presetsSetCapability,
         ])))
         await waitUntil { runtime.connectionState == .connected(name: "Host") }
-        let read = Task { try await runtime.pluginUpdates() }
-        await waitUntil { await backend.pluginUpdateReads == 1 }
-        runtime.disconnect()
-        let fixture = try JSONDecoder().decode(RemotePluginUpdates.self, from: Data(#"{"checking":false,"items":[{"id":"remote-agent","state":"available","installedVersion":"1.0.0","latestVersion":"1.1.0","updateAvailable":true}]}"#.utf8))
-        await backend.resolvePluginUpdates(fixture)
-        do { _ = try await read.value; XCTFail("A previous Host's update results must be discarded") }
-        catch is CancellationError {}
-    }
-
-    func testOldHostDoesNotReceiveAnUpdateProbe() async {
-        let backend = ControlledRemoteBackend()
-        let runtime = makeRuntime(backend: backend)
-        runtime.connectSSH(target: "ssh://host", expectedHostID: "host")
-        await waitUntil { await backend.bootstrapCount == 1 }
-        await backend.resolveBootstrap(.success(makeSnapshot()))
-        await waitUntil { runtime.connectionState == .connected(name: "Host") }
-        do { _ = try await runtime.pluginUpdates(); XCTFail("Update reads need their own capability") }
-        catch {}
-        let reads = await backend.pluginUpdateReads
-        XCTAssertEqual(reads, 0)
+        // `settings.presets.set` alone does not promise `enabled` support.
+        XCTAssertTrue(runtime.supportsHostOperation(RemoteHostRuntime.HostOperation.presetsSet))
+        XCTAssertFalse(runtime.supportsHostOperation(RemoteHostRuntime.HostOperation.presetsEnabled))
+        try await runtime.setPreset(RemotePresetPatch(presetID: "p1", enabled: false))
+        let patches = await backend.presetPatches
+        XCTAssertEqual(patches, [RemotePresetPatch(presetID: "p1", enabled: false)])
         runtime.disconnect()
     }
 
-    func testPluginOrderingUsesSelectedHostAndDedicatedCapability() async throws {
-        let backend = ControlledRemoteBackend()
-        let runtime = makeRuntime(backend: backend)
-        runtime.connectSSH(target: "ssh://host", expectedHostID: "host")
-        await waitUntil { await backend.bootstrapCount == 1 }
-        await backend.resolveBootstrap(.success(makeSnapshot(capabilities: [
-            "host.bootstrap", "session.input.write", "session.output.read",
-            RemoteControlProtocol.pluginsOrderCapability,
-        ])))
-        await waitUntil { runtime.connectionState == .connected(name: "Host") }
-        try await runtime.setPluginOrder(["codex", "unpeel.app.markdown", "claude"])
-        let patches = await backend.workspaceSettingsPatches
-        XCTAssertEqual(patches, [RemoteWorkspaceSettingsPatch(pluginOrder: ["codex", "unpeel.app.markdown", "claude"])])
-        runtime.disconnect()
-    }
-
-    func testActivationCapabilityDoesNotImplyPluginOrdering() async {
-        let backend = ControlledRemoteBackend()
-        let runtime = makeRuntime(backend: backend)
-        runtime.connectSSH(target: "ssh://host", expectedHostID: "host")
-        await waitUntil { await backend.bootstrapCount == 1 }
-        await backend.resolveBootstrap(.success(makeSnapshot(capabilities: [
-            "host.bootstrap", "session.input.write", "session.output.read",
-            RemoteControlProtocol.pluginsSetCapability,
-        ])))
-        await waitUntil { runtime.connectionState == .connected(name: "Host") }
-        do {
-            try await runtime.setPluginOrder(["claude", "codex"])
-            XCTFail("Ordering requires its own advertised capability")
-        } catch {}
-        let patches = await backend.workspaceSettingsPatches
-        XCTAssertTrue(patches.isEmpty)
-        runtime.disconnect()
-    }
-
-    func testPluginActivationUsesSelectedHostAndDedicatedCapability() async throws {
-        let backend = ControlledRemoteBackend()
-        let runtime = makeRuntime(backend: backend)
-        runtime.connectSSH(target: "ssh://host", expectedHostID: "host")
-        await waitUntil { await backend.bootstrapCount == 1 }
-        await backend.resolveBootstrap(.success(makeSnapshot(capabilities: [
-            "host.bootstrap", "session.input.write", "session.output.read",
-            RemoteControlProtocol.pluginsSetCapability,
-        ])))
-        await waitUntil { runtime.connectionState == .connected(name: "Host") }
-        try await runtime.setPluginActive(id: "unpeel.app.markdown", active: false)
-        let patches = await backend.workspaceSettingsPatches
-        XCTAssertEqual(patches, [RemoteWorkspaceSettingsPatch(
-            pluginActivation: .init(id: "unpeel.app.markdown", active: false)
-        )])
-        runtime.disconnect()
-    }
-
-    func testOldHostCannotReceivePluginActivationThroughGenericSettingsCapability() async {
-        let backend = ControlledRemoteBackend()
-        let runtime = makeRuntime(backend: backend)
-        runtime.connectSSH(target: "ssh://host", expectedHostID: "host")
-        await waitUntil { await backend.bootstrapCount == 1 }
-        await backend.resolveBootstrap(.success(makeSnapshot(capabilities: [
-            "host.bootstrap", "session.input.write", "session.output.read",
-            RemoteControlProtocol.workspaceSettingsSetCapability,
-        ])))
-        await waitUntil { runtime.connectionState == .connected(name: "Host") }
-        do {
-            try await runtime.setPluginActive(id: "unpeel.app.markdown", active: false)
-            XCTFail("Activation must require its own advertised capability")
-        } catch {}
-        let patches = await backend.workspaceSettingsPatches
-        XCTAssertTrue(patches.isEmpty)
-        runtime.disconnect()
-    }
     func testDisconnectWakesCancelledRefreshSleepAndReleasesRuntime() async {
         let backend = ControlledRemoteBackend()
         var runtime: RemoteHostRuntime? = makeRuntime(backend: backend)
@@ -3187,15 +3102,10 @@ private actor ControlledRemoteBackend: NativeRemoteBackendProtocol {
         return NativeRemoteEffectReceipt(requestID: 915)
     }
 
-    private(set) var pluginUpdateReads = 0
-    private var pluginUpdateContinuation: CheckedContinuation<RemotePluginUpdates, Error>?
-    func pluginUpdates() async throws -> RemotePluginUpdates {
-        pluginUpdateReads += 1
-        return try await withCheckedThrowingContinuation { pluginUpdateContinuation = $0 }
-    }
-    func resolvePluginUpdates(_ value: RemotePluginUpdates) {
-        pluginUpdateContinuation?.resume(returning: value)
-        pluginUpdateContinuation = nil
+    private(set) var presetPatches: [RemotePresetPatch] = []
+    func setPreset(patch: RemotePresetPatch) async throws -> NativeRemoteEffectReceipt {
+        presetPatches.append(patch)
+        return NativeRemoteEffectReceipt(requestID: 917)
     }
     private(set) var workspaceSettingsPatches: [RemoteWorkspaceSettingsPatch] = []
 

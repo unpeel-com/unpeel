@@ -60,7 +60,6 @@ enum ChromeIcon: String, CaseIterable {
     case quickPreset
     case settingsAgents
     case settingsGit
-    case settingsPlugins
     case settingsAgentAccess
     /// Phosphor "sidebar" — Settings ▸ Workspaces.
     case settingsWorkspaces
@@ -210,12 +209,6 @@ enum ChromeIcon: String, CaseIterable {
             return Self.glassSVG(
                 path: ##"M128,20C138,90,166,118,236,128C166,138,138,166,128,236C118,166,90,138,20,128C90,118,118,90,128,20Z"##,
                 gradientID: "settingsAgentsGlass",
-                inverted: inverted
-            )
-        case .settingsPlugins:
-            return Self.glassSVG(
-                path: ##"M32,32H112V112H32ZM144,32H224V112H144ZM32,144H112V224H32ZM144,144H224V224H144Z"##,
-                gradientID: "settingsPluginsGlass",
                 inverted: inverted
             )
         case .settingsAgentAccess:
@@ -388,7 +381,6 @@ struct ChromeIconView: View {
         case .settingsAppearance: return "circle.righthalf.filled"
         case .quickPreset: return "cursorarrow.click.2"
         case .settingsAgents: return "sparkles"
-        case .settingsPlugins: return "square.grid.2x2"
         case .settingsAgentAccess: return "checkmark.shield"
         case .settingsPresets: return "character.textbox"
         case .settingsWorkspaces: return "sidebar.left"

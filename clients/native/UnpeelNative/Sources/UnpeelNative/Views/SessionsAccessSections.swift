@@ -20,7 +20,6 @@ struct SessionsAccessSections: View {
             worktreeAccessSection
             gallerySection
             approvedPairsSection
-            approvedAppsSection
         }
     }
 
@@ -205,53 +204,6 @@ struct SessionsAccessSections: View {
         store.mcpWriteApprovals
             .flatMap { caller, targets in
                 targets.map { (id: "\(caller)→\($0)", caller: caller, target: $0) }
-            }
-            .sorted { $0.id < $1.id }
-    }
-
-    private var approvedAppsSection: some View {
-        Section {
-            let approvals = approvedApps
-            if approvals.isEmpty {
-                Text("No approved Apps. An agent asks before it starts an App panel "
-                    + "for the first time.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.mutedForeground)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                ForEach(approvals, id: \.id) { approval in
-                    LabeledContent {
-                        Button("Revoke") {
-                            store.revokeMcpAppOpenApproval(
-                                caller: approval.caller, appID: approval.appID
-                            )
-                        }
-                        .controlSize(.small)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("\(store.sessionDisplayName(approval.caller)) → "
-                                + approval.appID)
-                                .font(.system(size: 13))
-                                .foregroundStyle(Theme.foreground)
-                            Text("Can start this App as a companion panel without asking.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.mutedForeground)
-                        }
-                    }
-                }
-            }
-        } header: {
-            SettingsSectionHeader(
-                title: "Approved Apps",
-                description: "App-panel launch approvals you've granted to agent sessions."
-            )
-        }
-    }
-
-    private var approvedApps: [(id: String, caller: String, appID: String)] {
-        store.mcpAppOpenApprovals
-            .flatMap { caller, apps in
-                apps.map { (id: "\(caller)→\($0)", caller: caller, appID: $0) }
             }
             .sorted { $0.id < $1.id }
     }

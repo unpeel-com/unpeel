@@ -390,22 +390,6 @@ fn main() {
         return;
     }
 
-    // `__apps__ list` — central-catalog Unpeel Apps whose binary resolves on
-    // the Host's PATH, as JSON for native's "Apps you can add" section.
-    if args.first().map(String::as_str) == Some("__apps__") {
-        args.remove(0);
-        match args.first().map(String::as_str) {
-            Some("list") => {
-                println!("{}", unpeel_core::apps_mcp::installable_apps_json());
-            }
-            _ => {
-                eprintln!("usage: unpeel-host __apps__ list");
-                std::process::exit(2);
-            }
-        }
-        return;
-    }
-
     if args.first().map(String::as_str) == Some("__viewport__") {
         args.remove(0);
         if let Err(error) = terminal_viewport::run_cli(&args) {

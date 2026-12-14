@@ -87,22 +87,6 @@ extension Preset {
     }
 }
 
-/// The new-session menus list agents (and custom commands) first and the
-/// installed Plugins in their own section at the bottom. Plugin identity is
-/// the Host's App catalog by command, the same source the icons use.
-func splitPresetsForNewSessionMenu(_ presets: [Preset]) -> (agents: [Preset], plugins: [Preset]) {
-    var agents: [Preset] = []
-    var plugins: [Preset] = []
-    for preset in presets {
-        if UnpeelAppIconCatalog.isPluginCommand(preset.command) {
-            plugins.append(preset)
-        } else {
-            agents.append(preset)
-        }
-    }
-    return (agents, plugins)
-}
-
 /// Catalog-backed identity used by quick-preset presentation. This used to be
 /// a closed six-case enum; keeping it open means a new `runtime.toml` becomes
 /// favorite-capable without adding a Swift case.
@@ -354,46 +338,38 @@ struct ToolScanReport: Equatable, Sendable {
 /// two or more turn the chip into a dropdown menu.
 struct QuickPresetGroup: Identifiable, Equatable {
     let cli: SetupTool?
-    let app: RemoteAppSummary?
     let presets: [Preset]
 
     init(cli: SetupTool, presets: [Preset]) {
-        self.cli = cli; self.app = nil; self.presets = presets
-    }
-    init(app: RemoteAppSummary, presets: [Preset]) {
-        self.cli = nil; self.app = app; self.presets = presets
+        self.cli = cli; self.presets = presets
     }
     /// A plain custom command: no catalog identity, one chip per preset,
     /// named after the preset's label and drawn with the terminal glyph.
     init(customPresets: [Preset]) {
-        self.cli = nil; self.app = nil; self.presets = customPresets
+        self.cli = nil; self.presets = customPresets
     }
-    var id: String { cli?.rawValue ?? app?.id ?? leader.id }
-    var displayName: String { cli?.displayName ?? app?.name ?? leader.label }
+    var id: String { cli?.rawValue ?? leader.id }
+    var displayName: String { cli?.displayName ?? leader.label }
     var leader: Preset { presets[0] }
 }
 
-/// One quick-access chip per agent or App, with its command variants in order.
-/// App identity comes from the selected Host's inventory.
-func collectQuickPresetGroups(_ items: [Preset], apps: [RemoteAppSummary] = []) -> [QuickPresetGroup] {
+/// One quick-access chip per agent, with its command variants in order.
+/// Disabled commands never appear.
+func collectQuickPresetGroups(_ items: [Preset]) -> [QuickPresetGroup] {
     var order: [String] = []
     var groups: [String: [Preset]] = [:]
-    var identities: [String: (SetupTool?, RemoteAppSummary?)] = [:]
+    var identities: [String: SetupTool?] = [:]
     for preset in items where preset.enabled {
         let cli = SetupTool.detect(in: preset.command)
-        let executable = preset.command.split(separator: " ").first.map(String.init) ?? ""
-        let head = URL(fileURLWithPath: executable.trimmingCharacters(in: CharacterSet(charactersIn: "'\""))).lastPathComponent
-        let app = apps.first { $0.command == head }
-        // A command that is neither a catalog agent nor an installed App is
-        // a custom command: its own chip, keyed by the preset.
-        let id = cli?.rawValue ?? app?.id ?? "custom:\(preset.id)"
-        if groups[id] == nil { order.append(id); identities[id] = (cli, app) }
+        // A command that is not a catalog agent is a custom command: its own
+        // chip, keyed by the preset.
+        let id = cli?.rawValue ?? "custom:\(preset.id)"
+        if groups[id] == nil { order.append(id); identities[id] = cli }
         groups[id, default: []].append(preset)
     }
     return order.compactMap { id in
         guard let identity = identities[id], let presets = groups[id], presets.contains(where: \.quickLaunch) else { return nil }
-        if let cli = identity.0 { return QuickPresetGroup(cli: cli, presets: presets) }
-        if let app = identity.1 { return QuickPresetGroup(app: app, presets: presets) }
+        if let cli = identity { return QuickPresetGroup(cli: cli, presets: presets) }
         return QuickPresetGroup(customPresets: presets)
     }
 }

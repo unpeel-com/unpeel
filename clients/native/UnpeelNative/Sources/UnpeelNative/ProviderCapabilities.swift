@@ -59,12 +59,9 @@ enum ProviderCapabilities {
         SetupTool.detect(in: command)?.metadata?.capabilities.contains(.notifyWhenDone) == true
     }
 
-    /// Session-aware variant: an installed Unpeel App reports its own
-    /// lifecycle (Stop included) through the hook port, so its "done" is
-    /// hook-authoritative and the toggle is offered like any hook-capable
-    /// agent's.
+    /// Session-aware variant of the hook-capability check.
     static func canNotifyWhenDone(session: SessionEntry) -> Bool {
-        session.activeApp != nil || canNotifyWhenDone(command: session.command)
+        canNotifyWhenDone(command: session.command)
     }
 
     /// The wire form shipped to paired phones on each session summary.

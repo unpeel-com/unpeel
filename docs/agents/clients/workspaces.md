@@ -58,7 +58,7 @@ Core pieces (`UnpeelWorkspaceRegistry.swift`):
   the installed markers) lives in the **machine home** — the real `~/.unpeel`
   for every home listed in this registry (`app_paths::machine_home`) — never
   in a workspace home: installing from one local workspace installs for all, and
-  Settings ▸ Agents shows the same status in each.
+  Settings ▸ Commands shows the same status in each.
 - **Launch** (`UnpeelWorkspaceLauncher.launch`): direct `Process` exec of
   `Bundle.main.executableURL` with `UNPEEL_HOME` in the env — **never
   `open`/NSWorkspace** (env not forwarded; same bundle id re-focuses).

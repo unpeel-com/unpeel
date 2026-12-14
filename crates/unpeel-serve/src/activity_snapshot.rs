@@ -195,7 +195,6 @@ mod tests {
             label: id.into(),
             command: "claude".into(),
             active_runtime_id: None,
-            active_app: None,
             resume_available: false,
             resumable: false,
             resume_agent_available: false,

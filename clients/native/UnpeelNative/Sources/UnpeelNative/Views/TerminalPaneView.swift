@@ -1555,12 +1555,11 @@ struct TerminalPaneContainer: View {
 
     // MARK: Corner controls
 
-    /// A pane whose Session hosts a recognized agent or App occupant, or was
+    /// A pane whose Session hosts a recognized agent occupant, or was
     /// launched as one — never a plain shell. Only these panes get the
     /// top-right corner controls.
     private func isAgentTerminal(_ entry: SessionEntry) -> Bool {
         entry.activeRuntimeID != nil
-            || entry.activeApp != nil
             || SetupTool.detect(in: entry.command) != nil
     }
 
@@ -1837,44 +1836,24 @@ struct TerminalPaneContainer: View {
                 controller: controller,
                 action: { launch(.newTerminal, into: pane) }
             ))
-            let split = splitPresetsForNewSessionMenu(store.displayAvailablePresets)
-            // Agents, with their manage entry at the bottom of the list.
+            // Commands, with their manage entry at the bottom of the list.
             menu.addItem(.separator())
             if #available(macOS 14, *) {
-                menu.addItem(.sectionHeader(title: "Agents"))
+                menu.addItem(.sectionHeader(title: "Commands"))
             } else {
-                let header = NSMenuItem(title: "Agents", action: nil, keyEquivalent: "")
+                let header = NSMenuItem(title: "Commands", action: nil, keyEquivalent: "")
                 header.isEnabled = false
                 menu.addItem(header)
             }
-            for preset in split.agents {
+            for preset in store.displayAvailablePresets {
                 menu.addItem(presetMenuItem(
                     preset,
                     controller: controller,
                     action: { launch(preset, into: pane) }
                 ))
             }
-            menu.addItem(controller.item("Manage Agents…") {
+            menu.addItem(controller.item("Manage Commands…") {
                 store.openSettings(tab: .agents)
-            })
-            // Plugins, likewise.
-            menu.addItem(.separator())
-            if #available(macOS 14, *) {
-                menu.addItem(.sectionHeader(title: "Plugins"))
-            } else {
-                let header = NSMenuItem(title: "Plugins", action: nil, keyEquivalent: "")
-                header.isEnabled = false
-                menu.addItem(header)
-            }
-            for preset in split.plugins {
-                menu.addItem(presetMenuItem(
-                    preset,
-                    controller: controller,
-                    action: { launch(preset, into: pane) }
-                ))
-            }
-            menu.addItem(controller.item("Manage Plugins…") {
-                store.openSettings(tab: .plugins)
             })
         }
 
@@ -1901,11 +1880,6 @@ struct TerminalPaneContainer: View {
         } else if store.sessionCanRestart(entry.id) {
             menu.addItem(controller.item("Resume") {
                 store.resumeAgentOrSession(entry.id)
-            })
-        }
-        if store.sessionCanRestartApp(entry.id) {
-            menu.addItem(controller.item("Restart App") {
-                store.restartApp(entry.id)
             })
         }
 

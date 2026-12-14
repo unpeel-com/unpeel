@@ -564,17 +564,6 @@ fn serve_core(
     state: Arc<CoreState>,
 ) -> Result<(), String> {
     let pid = std::process::id();
-    // The preliminary manifest resolves App branding through the installed
-    // App index, whose first build probes the login shell's PATH (seconds on
-    // a slow profile). Per-process Hosts pay that on every launch; the core
-    // pays it once, and warming it here keeps even the first launch reply
-    // well inside the client's wait.
-    thread::Builder::new()
-        .name("pty-core-warm".into())
-        .spawn(|| {
-            let _ = crate::app_runtime::app_for_launch_command("sh");
-        })
-        .map_err(|e| format!("Failed to spawn warm-up thread: {e}"))?;
     let socket = home.join(SOCKET_FILE);
     let record_path = home.join(RECORD_FILE);
 

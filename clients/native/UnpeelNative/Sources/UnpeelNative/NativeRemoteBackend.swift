@@ -198,20 +198,10 @@ protocol NativeRemoteBackendProtocol: Sendable {
     ) async throws -> NativeRemoteEffectReceipt
     func setPreset(patch: RemotePresetPatch) async throws -> NativeRemoteEffectReceipt
     func setWorkspaceSettings(patch: RemoteWorkspaceSettingsPatch) async throws -> NativeRemoteEffectReceipt
-    func pluginUpdates() async throws -> RemotePluginUpdates
     func gitSettings() async throws -> RemoteGitSettings
     func setGitSettings(_ action: RemoteGitSettingsAction) async throws -> NativeRemoteEffectReceipt
     func setOpener(selector: String, opener: String) async throws -> NativeRemoteEffectReceipt
-    func installApp(appID: String) async throws -> NativeRemoteEffectReceipt
     func installIntegration(runtimeID: String) async throws -> NativeRemoteEffectReceipt
-    func openApp(
-        callerSessionID: String,
-        appID: String,
-        resourceKind: String,
-        mediaType: String?,
-        resourceID: String,
-        requestID: String
-    ) async throws -> NativeRemoteEffectReceipt
     func createSession(
         _ request: RemoteCreateSessionRequest
     ) async throws -> NativeRemoteCreatedSession
@@ -255,16 +245,6 @@ extension NativeRemoteBackendProtocol {
         )
     }
 
-    func installApp(appID: String) async throws -> NativeRemoteEffectReceipt {
-        throw NativeRemoteBackendError(
-            result: Int32(UNPEEL_NATIVE_BRIDGE_ERROR_REMOTE),
-            code: "app_install_unavailable",
-            message: "App installation is unavailable on this backend.",
-            kind: "notApplied",
-            operation: "App install"
-        )
-    }
-
     func installIntegration(runtimeID: String) async throws -> NativeRemoteEffectReceipt {
         throw NativeRemoteBackendError(
             result: Int32(UNPEEL_NATIVE_BRIDGE_ERROR_REMOTE),
@@ -272,23 +252,6 @@ extension NativeRemoteBackendProtocol {
             message: "Integration installation is unavailable on this backend.",
             kind: "notApplied",
             operation: "integration install"
-        )
-    }
-
-    func openApp(
-        callerSessionID: String,
-        appID: String,
-        resourceKind: String,
-        mediaType: String?,
-        resourceID: String,
-        requestID: String
-    ) async throws -> NativeRemoteEffectReceipt {
-        throw NativeRemoteBackendError(
-            result: Int32(UNPEEL_NATIVE_BRIDGE_ERROR_REMOTE),
-            code: "app_open_unavailable",
-            message: "Opening Apps is unavailable on this backend.",
-            kind: "notApplied",
-            operation: "App open"
         )
     }
 
@@ -361,11 +324,6 @@ extension NativeRemoteBackendProtocol {
             kind: "notApplied",
             operation: "preset edit"
         )
-    }
-
-    func pluginUpdates() async throws -> RemotePluginUpdates {
-        throw NativeRemoteBackendError(result: Int32(UNPEEL_NATIVE_BRIDGE_ERROR_REMOTE),
-            code: "plugin_updates_unavailable", message: "Update checks are unavailable on this Host.")
     }
 
     func setWorkspaceSettings(
@@ -1500,35 +1458,6 @@ final class NativeRemoteBackend: @unchecked Sendable {
         }
     }
 
-    private struct AppInstallRequest: Encodable {
-        let appID: String
-    }
-
-    func installApp(appID: String) async throws -> NativeRemoteEffectReceipt {
-        let handle = try currentIdentityValidatedHandle()
-        let body = try JSONEncoder().encode(AppInstallRequest(appID: appID))
-        return try await Self.runBlocking(priority: .userInitiated) {
-            try Task.checkCancellation()
-            var outputPointer: UnsafeMutablePointer<UInt8>?
-            var outputLength = 0
-            let result = body.withUnsafeBytes { bytes in
-                unpeel_native_bridge_remote_app_install(
-                    handle,
-                    bytes.bindMemory(to: UInt8.self).baseAddress,
-                    bytes.count,
-                    &outputPointer,
-                    &outputLength
-                )
-            }
-            return try Self.decodeEffect(
-                result: result,
-                pointer: outputPointer,
-                length: outputLength,
-                operation: "App install"
-            )
-        }
-    }
-
     private struct IntegrationInstallRequest: Encodable {
         let runtimeID: String
     }
@@ -1554,54 +1483,6 @@ final class NativeRemoteBackend: @unchecked Sendable {
                 pointer: outputPointer,
                 length: outputLength,
                 operation: "integration install"
-            )
-        }
-    }
-
-    private struct AppOpenRequest: Encodable {
-        let callerSessionID: String
-        let appID: String
-        let resourceKind: String
-        let mediaType: String?
-        let resourceID: String
-        let requestID: String
-    }
-
-    func openApp(
-        callerSessionID: String,
-        appID: String,
-        resourceKind: String,
-        mediaType: String?,
-        resourceID: String,
-        requestID: String
-    ) async throws -> NativeRemoteEffectReceipt {
-        let handle = try currentIdentityValidatedHandle()
-        let body = try JSONEncoder().encode(AppOpenRequest(
-            callerSessionID: callerSessionID,
-            appID: appID,
-            resourceKind: resourceKind,
-            mediaType: mediaType,
-            resourceID: resourceID,
-            requestID: requestID
-        ))
-        return try await Self.runBlocking(priority: .userInitiated) {
-            try Task.checkCancellation()
-            var outputPointer: UnsafeMutablePointer<UInt8>?
-            var outputLength = 0
-            let result = body.withUnsafeBytes { bytes in
-                unpeel_native_bridge_remote_app_open(
-                    handle,
-                    bytes.bindMemory(to: UInt8.self).baseAddress,
-                    bytes.count,
-                    &outputPointer,
-                    &outputLength
-                )
-            }
-            return try Self.decodeEffect(
-                result: result,
-                pointer: outputPointer,
-                length: outputLength,
-                operation: "App open"
             )
         }
     }
@@ -1852,22 +1733,6 @@ final class NativeRemoteBackend: @unchecked Sendable {
                     bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &pointer, &length)
             }
             return try Self.decodeEffect(result: result, pointer: pointer, length: length, operation: "Git settings")
-        }
-    }
-
-    func pluginUpdates() async throws -> RemotePluginUpdates {
-        let handle = try currentIdentityValidatedHandle()
-        return try await Self.runBlocking(priority: .utility) {
-            try Task.checkCancellation()
-            var pointer: UnsafeMutablePointer<UInt8>?
-            var length = 0
-            let result = unpeel_native_bridge_remote_plugin_updates(handle, &pointer, &length)
-            let output = Self.takeOutput(pointer, length: length)
-            guard result == UNPEEL_NATIVE_BRIDGE_OK else {
-                throw Self.bridgeError(result: result, output: output,
-                    fallbackCode: "plugin_updates_failed", fallbackMessage: "Could not check for updates.")
-            }
-            return try JSONDecoder().decode(RemotePluginUpdates.self, from: output)
         }
     }
 

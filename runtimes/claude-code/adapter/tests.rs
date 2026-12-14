@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
         let root = tempfile::tempdir().unwrap();
         let dirs = [root.path().to_path_buf()];
         let inventory = || {
-            crate::plugins::agents_wire_in_dirs(&dirs)
+            crate::agent_presets::agents_wire_in_dirs(&dirs)
                 .as_array().unwrap().iter()
                 .find(|row| row["id"] == "com.anthropic.claude-code")
                 .unwrap().clone()

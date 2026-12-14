@@ -67,18 +67,10 @@ final class SessionActivityEngine {
     /// Runtime observation may identify/tint a hookless tool, but output and
     /// screen repaints are not lifecycle authority and must never start an
     /// animated Busy indicator.
-    ///
-    /// An installed Unpeel App (`hasActiveApp`) is hook-capable by
-    /// construction: its status reporter posts lifecycle events to the hook
-    /// port, and the Host only stamps App identity from an installed
-    /// manifest. Detection alone still animates nothing — with no reported
-    /// events the session simply stays neutral.
     static func hasHookActivityAuthority(
         launchCommand: String,
-        activeRuntimeID: String?,
-        hasActiveApp: Bool = false
+        activeRuntimeID: String?
     ) -> Bool {
-        if hasActiveApp { return true }
         let launchTool = SetupTool.detect(in: launchCommand)
         if launchTool?.usesLifecycleHooks == true { return true }
         let observedTool = activeRuntimeID.flatMap { SetupTool(rawValue: $0) }

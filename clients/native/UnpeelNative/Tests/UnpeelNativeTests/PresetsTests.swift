@@ -185,7 +185,6 @@ final class PresetsTests: XCTestCase {
         let groups = collectQuickPresetGroups(presets.map { $0.sanitized() })
         XCTAssertEqual(groups.map(\.id), ["dev", "claude"])
         XCTAssertNil(groups[0].cli)
-        XCTAssertNil(groups[0].app)
         XCTAssertEqual(groups[0].displayName, "Dev server")
     }
 

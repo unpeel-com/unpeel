@@ -483,24 +483,6 @@ int32_t unpeel_native_bridge_remote_integration_install(
     size_t *out_length
 );
 
-/* Install one official App on the Host (apps.install). */
-int32_t unpeel_native_bridge_remote_app_install(
-    unpeel_native_bridge_remote_handle_t handle,
-    const uint8_t *body_json_pointer,
-    size_t body_json_length,
-    uint8_t **out_pointer,
-    size_t *out_length
-);
-
-/* Open one installed App through the Host's semantic presentation path. */
-int32_t unpeel_native_bridge_remote_app_open(
-    unpeel_native_bridge_remote_handle_t handle,
-    const uint8_t *body_json_pointer,
-    size_t body_json_length,
-    uint8_t **out_pointer,
-    size_t *out_length
-);
-
 /*
  * Organize one remote project/group (project.organization.set). patch_json
  * is the camelCase one-project patch (sortOrder?, displayName?, colorID?,
@@ -593,13 +575,6 @@ int32_t unpeel_native_bridge_remote_session_metrics(
     unpeel_native_bridge_remote_handle_t handle,
     const uint8_t *session_id_pointer,
     size_t session_id_length,
-    uint8_t **out_pointer,
-    size_t *out_length
-);
-
-/* Lazy update availability from the selected Host. Returns owned JSON. */
-int32_t unpeel_native_bridge_remote_plugin_updates(
-    unpeel_native_bridge_remote_handle_t handle,
     uint8_t **out_pointer,
     size_t *out_length
 );

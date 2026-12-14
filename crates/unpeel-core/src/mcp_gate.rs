@@ -50,10 +50,6 @@ pub fn run_stdio(kind: &str) -> Result<(), String> {
         artifacts: sessions_granted,
         browser: browser_granted,
         computer: false,
-        // Apps discovery rides any granted domain: it is read-only manifest
-        // discovery, present by default wherever the unified server is live.
-        apps: sessions_granted || browser_granted,
-        skills: sessions_granted || browser_granted,
     };
     let (granted, server_name) = match kind {
         UNIFIED_KIND => (sessions_granted || browser_granted, "unpeel"),
@@ -77,8 +73,6 @@ pub fn run_stdio(kind: &str) -> Result<(), String> {
                     artifacts: true,
                     browser: false,
                     computer: false,
-                    apps: false,
-                    skills: false,
                 })
             }
             BROWSER_KIND => crate::browser_mcp::run_stdio(),

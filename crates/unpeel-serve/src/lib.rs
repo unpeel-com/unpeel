@@ -15,7 +15,7 @@
 
 pub mod activity;
 mod activity_snapshot;
-mod app_context;
+mod workspace_name;
 pub mod approvals;
 pub mod computer;
 pub mod control;

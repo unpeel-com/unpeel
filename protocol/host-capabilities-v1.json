@@ -2,13 +2,28 @@
   "schemaVersion": 1,
   "protocol": {
     "major": 1,
-    "minor": 25,
+    "minor": 26,
     "compatibility": {
       "major": "must-match",
       "minor": "additive",
       "unknownCapabilities": "ignore"
     },
     "history": [
+      {
+        "minor": 26,
+        "release": "0.8.0",
+        "summary": "Unpeel Apps (Plugins) are removed. The App and plugin verbs are withdrawn (kept in this ledger, advertised by no Host), and the command list is the saved preset array: settings.presets.enabled turns one command on or off, and disabled commands stay listed with enabled: false.",
+        "capabilities": [
+          "settings.presets.enabled"
+        ],
+        "withdrawn": [
+          "apps.install",
+          "apps.open",
+          "settings.plugins.set",
+          "settings.plugins.order",
+          "settings.plugins.updates.read"
+        ]
+      },
       {
         "minor": 25,
         "release": "0.7.9",
@@ -92,7 +107,7 @@
       {
         "minor": 16,
         "release": "0.6.0",
-        "summary": "session.reload \u2014 replace a Session's host in place while keeping its id (Reload Terminal for a live Session, Restart App for an App pane). Additive; a Controller checks the id, never the minor.",
+        "summary": "session.reload — replace a Session's host in place while keeping its id (Reload Terminal for a live Session, Restart App for an App pane). Additive; a Controller checks the id, never the minor.",
         "capabilities": [
           "session.reload"
         ]
@@ -171,15 +186,15 @@
       "id": "apps.install",
       "method": "POST",
       "path": "/mobile/apps/install",
-      "native": true,
-      "tui": true
+      "native": false,
+      "tui": false
     },
     {
       "id": "apps.open",
       "method": "POST",
       "path": "/mobile/apps/open",
-      "native": true,
-      "tui": true
+      "native": false,
+      "tui": false
     },
     {
       "id": "host.bootstrap",
@@ -392,6 +407,13 @@
       "tui": true
     },
     {
+      "id": "settings.presets.enabled",
+      "method": "POST",
+      "path": "/mobile/presets#enabled",
+      "native": true,
+      "tui": true
+    },
+    {
       "id": "settings.openers.set",
       "method": "POST",
       "path": "/mobile/openers",
@@ -409,22 +431,22 @@
       "id": "settings.plugins.set",
       "method": "POST",
       "path": "/mobile/workspace-settings",
-      "native": true,
-      "tui": true
+      "native": false,
+      "tui": false
     },
     {
       "id": "settings.plugins.order",
       "method": "POST",
       "path": "/mobile/workspace-settings",
-      "native": true,
-      "tui": true
+      "native": false,
+      "tui": false
     },
     {
       "id": "settings.plugins.updates.read",
       "method": "GET",
       "path": "/mobile/plugin-updates",
-      "native": true,
-      "tui": true
+      "native": false,
+      "tui": false
     },
     {
       "id": "filesystem.directories.list",

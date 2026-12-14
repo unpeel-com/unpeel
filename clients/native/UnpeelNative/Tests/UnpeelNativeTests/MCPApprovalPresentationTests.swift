@@ -99,8 +99,6 @@ final class MCPApprovalPresentationTests: XCTestCase {
             kind: kind,
             callerSessionID: caller,
             targetSessionID: target,
-            targetAppID: nil,
-            targetAppName: nil,
             requestedAt: Date()
         )
     }
