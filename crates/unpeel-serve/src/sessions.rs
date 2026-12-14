@@ -766,8 +766,7 @@ pub fn scan_sidebar(
             // Evidence-based surfaces: `has_resume_evidence` proves a real
             // resumable conversation (managed storage or provider markers).
             // It gates what the UI OFFERS — Resume, Resume Agent, Stop vs
-            // Remove, and the auto-stop sweep (which must never stop a
-            // session with nothing to resume) — while the resume execution
+            // Remove — while the resume execution
             // layer stays compatible for explicit requests. A stopped blank
             // terminal keeps terminal-replacing Resume: there is no
             // conversation to demand evidence for.
@@ -2163,8 +2162,7 @@ pub fn mobile_snapshot(
 /// A row's latest lifecycle stamp. A runtime launch counts: Resume keeps the
 /// old `created_at` (sidebar position) and drops the old hook seed, so
 /// without the launch stamp a resumed agent that has not had a turn yet
-/// reads as idle since its original creation — and the auto-stop sweep
-/// stopped it seconds after Resume once that was past the cutoff.
+/// reads as idle since its original creation and sorts as stale in Recent.
 fn row_activity_at(
     lifecycle_at: u64,
     program_changed_at: Option<u64>,
@@ -2272,7 +2270,7 @@ mod tests {
     #[test]
     fn a_resumed_runtime_launch_restarts_the_row_activity_clock() {
         // Resume keeps the original created_at; the fresh launch must win so
-        // the auto-stop sweep does not see a day-old idle clock.
+        // the row does not read as idle since a day-old creation.
         assert_eq!(row_activity_at(1_000, None, Some(90_000)), 90_000);
         assert_eq!(row_activity_at(95_000, Some(10), Some(90_000)), 95_000);
         assert_eq!(row_activity_at(1_000, Some(2_000), None), 2_000);

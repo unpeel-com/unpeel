@@ -3074,7 +3074,6 @@ final class RemoteHostRuntimeTests: XCTestCase {
             notificationSettings: RemoteNotificationSettings(
                 menuAttentionDetection: menuAttention
             ),
-            autoStopArchiveMinutes: 120,
             sidebarStoppedLimit: 5,
             browserDefaultAccess: "on",
             mcpNonchildWriteAccess: "ask",

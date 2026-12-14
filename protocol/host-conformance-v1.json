@@ -782,15 +782,15 @@
       }
     },
     {
-      "id": "workspace-settings.malformed-cutoff",
+      "id": "workspace-settings.retired-cutoff-ignored",
       "method": "POST",
       "path": "/mobile/workspace-settings",
       "body": {
         "autoStopArchiveMinutes": 45
       },
       "expected": {
-        "native": 400,
-        "tui": 400
+        "native": 200,
+        "tui": 200
       }
     },
     {

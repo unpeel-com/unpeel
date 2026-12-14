@@ -887,13 +887,6 @@ pub struct AppState {
     /// only when no native adapter can persist the color.
     #[serde(default)]
     pub project_colors: HashMap<String, String>,
-    /// Auto-stop cutoff in minutes (the key keeps its archive-era name):
-    /// resumable sessions continuously idle this long are stopped and stay
-    /// resumable stopped rows. Shared knob for the app and the Host.
-    /// None = key absent = on at the default cutoff (1 day, opt-out);
-    /// explicit 0 = off.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_stop_archive_minutes: Option<u64>,
     /// Compatibility key for how many stopped rows each sidebar group
     /// previews. Hidden stopped rows are not deleted. Shared knob for the app
     /// and the Host. None = key absent =
@@ -971,7 +964,6 @@ impl Default for AppState {
             menu_attention_detection: true,
             session_sort_modes: HashMap::new(),
             project_colors: HashMap::new(),
-            auto_stop_archive_minutes: None,
             sidebar_stopped_limit: None,
             session_title_mode: SessionTitleMode::default(),
         }

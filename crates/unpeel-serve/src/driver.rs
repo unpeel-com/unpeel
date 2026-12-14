@@ -623,8 +623,6 @@ pub struct HostRuntime {
     overlay_refresh_pending: bool,
     activity_log: unpeel_core::activity_log::ActivityLogStore,
     unread_ids: HashSet<String>,
-    /// Host-owned auto-stop sweep (`auto_stop.rs`).
-    auto_stop: crate::auto_stop::Sweeper,
     /// Removes stopped Sessions past the keep limit (`retention.rs`).
     retention: crate::retention::Retention,
     /// Last Host-wide sweep of abandoned resumable uploads.
@@ -773,7 +771,6 @@ impl HostRuntime {
             streamer_status: None,
             pty_core,
             pty_core_status: None,
-            auto_stop: crate::auto_stop::Sweeper::default(),
             retention: crate::retention::Retention::default(),
             last_upload_sweep: None,
             browser_engine_rx: if browser_engine_install_enabled() {
@@ -914,7 +911,6 @@ impl HostRuntime {
             self.rescan();
             self.last_scan = Instant::now();
             self.reconcile_direct(&mut emitted);
-            self.sweep_auto_stop(&mut emitted);
             self.sweep_retention(&mut emitted);
             self.sweep_incomplete_uploads();
         }
@@ -1028,42 +1024,6 @@ impl HostRuntime {
             .spawn(move || {
                 let _ = adapters.call(operation, request);
             });
-    }
-
-    /// Once per rescan: stop Sessions idle past the workspace cutoff. The
-    /// setting is re-read from disk each time so a `unpeel settings set` or
-    /// an app edit applies at the next sweep without a restart.
-    fn sweep_auto_stop(&mut self, emitted: &mut Vec<ServeEvent>) {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_millis() as u64)
-            .unwrap_or(0);
-        let minutes = crate::auto_stop::minutes_from_disk();
-        for event in self
-            .auto_stop
-            .step(&self.model.rows, &self.unread_ids, minutes, now_ms)
-        {
-            match event {
-                crate::auto_stop::SweepEvent::Stopped(session_id) => {
-                    crate::tracelog::trace(
-                        "host-worker",
-                        &format!("auto-stopped idle session {session_id} after {minutes} minutes"),
-                    );
-                    self.status_dirty = true;
-                }
-                crate::auto_stop::SweepEvent::Failed { session_id, error } => {
-                    emitted.push(ServeEvent::Warning(format!(
-                        "auto-stop of {session_id} failed: {error}"
-                    )));
-                }
-                crate::auto_stop::SweepEvent::Skipped { session_id, reason } => {
-                    crate::tracelog::trace(
-                        "host-worker",
-                        &format!("auto-stop skips {session_id}: {reason}"),
-                    );
-                }
-            }
-        }
     }
 
     /// Once per rescan: remove stopped Sessions past their group's keep limit.

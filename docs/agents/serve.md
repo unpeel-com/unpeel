@@ -233,27 +233,15 @@ lock-race adoption, crash-loop ceiling) and the PTY case
 nothing; gate on adopts a fake core; `kill -9` of the worker leaves the core,
 socket, and record untouched; the restarted worker re-adopts).
 
-### Auto-stop sweep: why a Session was not stopped
+### Auto-stop removed
 
-`sweep_auto_stop` (`auto_stop.rs`) runs on every rescan tick (1 s) and gives
-a due Session the plain Stop verb: it becomes a resumable stopped row and
-its scrollback is dropped. A running row is due only when ALL hold: status
-Idle, `resumable` (a resumable conversation:
-`session_ops::has_resume_evidence` — a provider session id plus transcript
-resume data or a real lifecycle hook; plain shells and an agent that has not
-completed a turn never qualify), not pinned, not **unread attention** (a
-Session waiting on the user who has not seen the question is never stopped
-unseen; a merely unread idle Session DOES stop after the cutoff — decided
-2026-09-04 for headless Hosts, where nobody views anything), no attempt
-pending, and idle for the whole cutoff as observed by THIS worker (the clock
-starts at the later of the row's idle start and the worker's start, so a
-Host restart is never a mass stop). The cutoff is `auto_stop_archive_minutes`
-(the key keeps its archive-era name) and accepts only
-0/30/60/120/240/480/1440 — any other value reads as off. The sweep traces the
-FIRST blocking condition per row, once per reason change (`host-worker
-auto-stop skips <id>: unread attention (waiting on the user; never
-auto-stopped unseen)` / `no resumable conversation …` / `idle for less than
-the cutoff` / `pinned` / …), so "why did this never stop" is one grep.
+Hosts never stop an idle Session: the auto-stop sweep (`auto_stop.rs`) and
+the `auto_stop_archive_minutes` setting are gone, and the Host ignores the
+key if it is left in `app-state.json`. Released Controllers decode
+`workspaceSettings.autoStopArchiveMinutes` as a required field, so the Host
+still sends it pinned to `0` ("off"). `settings.workspace.set` accepts it
+and ignores it, without ever returning a 400
+(`workspace-settings.retired-cutoff-ignored`).
 
 ### Project display names (protocol minor 24)
 
@@ -280,8 +268,7 @@ carries the resume evidence.
 
 ### Stopped-Session retention (keep limit)
 
-`sweep_retention` (`retention.rs`) runs after the auto-stop sweep on every
-rescan. The sidebar's stopped window (`sidebar_stopped_limit`, "Stopped
+`sweep_retention` (`retention.rs`) runs on every rescan. The sidebar's stopped window (`sidebar_stopped_limit`, "Stopped
 sessions to keep", default 5 per group, 0 = none) is the keep limit:
 `scan_sidebar` lists the stopped rows past it in `SidebarModel.expired`
 (never pinned or unread rows), and the sweep removes them one batch at a
@@ -389,7 +376,7 @@ Since 0.4.0 this path is the release default in every build and channel,
 and since 2026-09-03 it is the ONLY path: the compatibility Swift Host
 (`MobileRemoteServer`, `RemoteControlManager`, `MCPBridge`, the Swift Relay
 uplink, hook ingestion, provider hook-asset installs, and the store's
-spawn/kill/reap/auto-stop half) is deleted, there is no Settings switch,
+spawn/kill/reap half) is deleted, there is no Settings switch,
 and the app never reads `UNPEEL_DEV_LOCAL_HOST_CLIENT` (the terminal UI that
 once did was removed 2026-09-03).
 `LocalHostClientFeature.resolveForLaunch` runs once per launch: it restarts

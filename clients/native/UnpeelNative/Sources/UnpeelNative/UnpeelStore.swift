@@ -960,13 +960,6 @@ final class UnpeelStore: ObservableObject {
     /// survives a switch back to custom.
     @Published private(set) var dateSortedProjectIDs: Set<String> = []
 
-    /// Settings ▸ Advanced "Auto-stop inactive terminals": sessions
-    /// CONTINUOUSLY idle for this many minutes (0 = off) are stopped — the
-    /// same verb as the sidebar's Stop, so the row stays and Resume continues
-    /// the conversation. Shared with the TUI via the compatibility key
-    /// `auto_stop_archive_minutes` in app-state.json.
-    @Published private(set) var autoStopMinutes = 0
-
     /// Settings ▸ Appearance session-title driver — `session_title_mode` in
     /// app-state.json, shared with the TUI and read live by every session
     /// host (the host applies titles; the app only edits the knob).
@@ -1648,12 +1641,6 @@ final class UnpeelStore: ObservableObject {
     private nonisolated static let nativeCodeEditorKey = "unpeel.native.codeEditor"
     private static let appPresentationReceiptsKey =
         "unpeel.native.appPresentationReceipts.v1"
-    // Legacy cleanup keys (pre shared auto-stop setting). The stop-minutes
-    // value is folded once into app-state.json's `auto_stop_archive_minutes`
-    // (the shared truth the TUI also reads); the cleanup-days setting was
-    // removed outright.
-    private static let legacyAutoSessionCleanupDaysKey = "unpeel.native.autoSessionCleanupDays"
-    private static let legacyAutoSessionStopMinutesKey = "unpeel.native.autoSessionStopMinutes"
     static let nativePresetOrderKey = "unpeel.native.presetOrder"
     // Legacy per-CLI preference keys (pre flat-preset-list). Read once by
     // `migrateCLIPreferencesIfNeeded`; left in place afterwards so older
@@ -1662,23 +1649,6 @@ final class UnpeelStore: ObservableObject {
     private static let legacyCLIDefaultsKey = "unpeel.native.cliDefaults"
     private static let legacyCLIOrderKey = "unpeel.native.cliOrder"
     private static let nativeProjectFolderColorsKey = "unpeel.native.projectFolderColors"
-
-    static let autoStopMinuteOptions = [0, 30, 60, 120, 240, 480, 1440]
-
-    /// Opt-out default: a day of unbroken idleness before the terminal is
-    /// stopped. Safe because Stop is non-destructive (Resume continues the
-    /// conversation) and plain shells are exempt entirely.
-    static let defaultAutoStopMinutes = 1440
-
-    static func autoStopLabel(for minutes: Int) -> String {
-        switch minutes {
-        case 0: return "Never"
-        case ..<60: return "After \(minutes) minutes"
-        case 60: return "After 1 hour"
-        case 1440: return "After 1 day"
-        default: return "After \(minutes / 60) hours"
-        }
-    }
 
     init(
         paneLayoutController: PaneLayoutController = PaneLayoutController(),
@@ -1695,7 +1665,6 @@ final class UnpeelStore: ObservableObject {
             rawValue: AppDefaults.shared.string(forKey: Self.commandTActionKey) ?? ""
         ) ?? .newTerminal
         projectFolderColorIDs = Self.loadProjectFolderColorIDs()
-        Self.migrateAutoStopSetting()
         Self.removeLegacyArchiveDefaults()
         activityLogEntries = activityLog.entries
         presetOrder = Self.loadPresetOrder()
@@ -3406,7 +3375,6 @@ final class UnpeelStore: ObservableObject {
                 computerUseUnavailableReason: computerAdapterReason,
                 workspaces: isExperimentalEnabled(.workspaces)
             ),
-            autoStopArchiveMinutes: autoStopMinutes,
             sidebarStoppedLimit: sidebarVisibleSessionLimit,
             browserDefaultAccess: access("browser_default_access", "on"),
             mcpNonchildWriteAccess: access("mcp_nonchild_write_access", "ask"),
@@ -4379,37 +4347,6 @@ final class UnpeelStore: ObservableObject {
 
     // MARK: - Advanced session cleanup
 
-    private static func normalizedAutoStopMinutes(_ minutes: Int) -> Int {
-        autoStopMinuteOptions.contains(minutes) ? minutes : 0
-    }
-
-    /// Resolve the shared file value: absent key = on at the default cutoff
-    /// (opt-out feature); an explicit value — including 0 = Never — wins.
-    static func resolvedAutoStopMinutes(_ stateFile: AppStateFile?) -> Int {
-        guard let raw = stateFile?.autoStopMinutes else {
-            return defaultAutoStopMinutes
-        }
-        return normalizedAutoStopMinutes(raw)
-    }
-
-    /// One-time fold of the legacy UserDefaults auto-stop minutes into
-    /// `auto_stop_archive_minutes` in app-state.json, so the app and the TUI
-    /// share a single knob. A key already present in the file wins (already
-    /// folded, or written by a peer); an explicit legacy value — including
-    /// 0 = Never — must survive the move. The legacy keys stay in the
-    /// defaults suite (older builds sharing it keep working) but are never
-    /// read again.
-    private static func migrateAutoStopSetting() {
-        guard let legacy = AppDefaults.shared
-            .object(forKey: legacyAutoSessionStopMinutesKey) as? Int
-        else { return }
-        _ = PresetStateFile.edit { object in
-            if object["auto_stop_archive_minutes"] == nil {
-                object["auto_stop_archive_minutes"] = normalizedAutoStopMinutes(legacy)
-            }
-        }
-    }
-
     /// Archive was retired: closing a Session stops it, and the Host turns
     /// old archived rows into plain stopped rows. Drop the overlay keys older
     /// builds wrote — a cheap no-op once they are gone.
@@ -4431,20 +4368,9 @@ final class UnpeelStore: ObservableObject {
         sessionTitleMode = mode
     }
 
-    func setAutoStopMinutes(_ minutes: Int) {
-        let normalized = Self.normalizedAutoStopMinutes(minutes)
-        // Always store explicitly — absent means "default on", so Never (0)
-        // must be a written value, not a removed key.
-        _ = editPresetStateAnnouncing { object in
-            object["auto_stop_archive_minutes"] = normalized
-        }
-        guard normalized != autoStopMinutes else { return }
-        autoStopMinutes = normalized
-    }
-
     private static func normalizedSidebarStoppedLimit(_ limit: Int) -> Int {
         // Junk never silently *files* extra rows — it reads as the default
-        // window (unlike auto-stop, where junk reads as off).
+        // window.
         sidebarStoppedLimitOptions.contains(limit) ? limit : defaultSidebarStoppedLimit
     }
 
@@ -4471,11 +4397,6 @@ final class UnpeelStore: ObservableObject {
         guard normalized != sidebarVisibleSessionLimit else { return }
         sidebarVisibleSessionLimit = normalized
     }
-
-    // The idle-session auto-stop sweep is Host-owned (unpeel-serve): the
-    // worker reads `auto_stop_archive_minutes` from app-state.json on every
-    // sweep and stops; the app only edits that setting (Settings ▸ Advanced)
-    // and reflects the result on rescan. No app code path stops on its own.
 
     /// The mode the WINDOW should render in: light/dark follows the SELECTED
     /// workspace exactly like the chrome tint does. Scoping into another
@@ -5965,10 +5886,6 @@ final class UnpeelStore: ObservableObject {
         rebuildPins(tauriPins: stateFile?.pinnedSessions ?? [:])
         // Shared knobs (app-state.json) — a TUI edit lands here on the next
         // rescan, which the state-bus ping schedules immediately.
-        let stopMinutes = Self.resolvedAutoStopMinutes(stateFile)
-        if stopMinutes != autoStopMinutes {
-            autoStopMinutes = stopMinutes
-        }
         let stoppedLimit = Self.resolvedSidebarStoppedLimit(stateFile)
         if stoppedLimit != sidebarVisibleSessionLimit {
             sidebarVisibleSessionLimit = stoppedLimit

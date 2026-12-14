@@ -162,7 +162,6 @@ fn settings_and_preset_verbs_use_locked_unknown_preserving_state() {
         ("computer_access", "off"),
         ("mcp_worktree_access", "true"),
         ("mcp_auto_add_browser_screenshots", "false"),
-        ("auto_stop_archive_minutes", "60"),
         ("sidebar_stopped_limit", "10"),
         ("theme", "light"),
     ] {
@@ -178,10 +177,10 @@ fn settings_and_preset_verbs_use_locked_unknown_preserving_state() {
     assert!(state.get("computer_access").is_none());
     assert_eq!(state["mcp_worktree_access"], true);
     assert_eq!(state["mcp_auto_add_browser_screenshots"], false);
-    assert_eq!(state["auto_stop_archive_minutes"], 60);
     assert_eq!(state["sidebar_stopped_limit"], 10);
     for (key, value) in [
-        ("auto_stop_archive_minutes", "45"),
+        // Retired with the auto-stop sweep: no longer a scriptable key.
+        ("auto_stop_archive_minutes", "60"),
         ("sidebar_stopped_limit", "4"),
     ] {
         let rejected = run(home.path(), &["settings", "set", key, value]);
@@ -190,7 +189,8 @@ fn settings_and_preset_verbs_use_locked_unknown_preserving_state() {
     let listed = run(home.path(), &["settings", "list", "--json"]);
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert!(listed.get("computer_access").is_none());
-    assert_eq!(listed["auto_stop_archive_minutes"], 60);
+    assert!(listed.get("auto_stop_archive_minutes").is_none());
+    assert_eq!(listed["sidebar_stopped_limit"], 10);
 
     let read_theme = run(home.path(), &["settings", "get", "theme", "--json"]);
     assert!(read_theme.status.success(), "{read_theme:?}");

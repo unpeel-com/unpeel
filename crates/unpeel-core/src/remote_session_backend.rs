@@ -1062,7 +1062,6 @@ impl RemoteProjectOrganizationPatch {
 pub struct RemoteWorkspaceSettingsPatch {
     pub plugin_order: Option<Vec<String>>,
     pub plugin_activation: Option<RemotePluginActivationPatch>,
-    pub auto_stop_archive_minutes: Option<i64>,
     pub transcript_settings: Option<RemoteTranscriptSettingsUpdate>,
     pub appearance_settings: Option<RemoteAppearanceSettingsUpdate>,
     pub notification_settings: Option<RemoteNotificationSettingsUpdate>,
@@ -1122,7 +1121,6 @@ impl RemoteWorkspaceSettingsPatch {
             && self.appearance_settings.is_none()
             && self.notification_settings.is_none()
             && self.experimental_settings.is_none()
-            && self.auto_stop_archive_minutes.is_none()
             && self.sidebar_stopped_limit.is_none()
             && self.browser_default_access.is_none()
             && self.mcp_nonchild_write_access.is_none()
@@ -1272,7 +1270,6 @@ pub struct RemoteWorkspaceSettings {
     pub notification_settings: Option<RemoteNotificationSettings>,
     #[serde(default)]
     pub experimental_settings: Option<RemoteExperimentalSettings>,
-    pub auto_stop_archive_minutes: i64,
     pub sidebar_stopped_limit: i64,
     pub browser_default_access: String,
     pub mcp_nonchild_write_access: String,
@@ -1334,11 +1331,6 @@ struct WorkspaceSettingsWire<'a> {
         skip_serializing_if = "Option::is_none"
     )]
     experimental_settings: Option<&'a RemoteExperimentalSettingsUpdate>,
-    #[serde(
-        rename = "autoStopArchiveMinutes",
-        skip_serializing_if = "Option::is_none"
-    )]
-    auto_stop_archive_minutes: Option<i64>,
     #[serde(
         rename = "sidebarStoppedLimit",
         skip_serializing_if = "Option::is_none"
@@ -2308,7 +2300,7 @@ impl RemoteSessionBackend {
     }
 
     /// Edit the workspace's behavior knobs (`settings.workspace.set`) — the
-    /// auto-stop-archive cutoff, the sidebar inactive window, and the MCP
+    /// sidebar inactive window and the MCP
     /// access policies. One typed patch, one generation-bound effect; the
     /// Host validates every field against its whitelist before anything
     /// applies, and its app-state save announces to every frontend of the
@@ -2378,12 +2370,6 @@ impl RemoteSessionBackend {
                     }
                 }
             }
-            if patch
-                .auto_stop_archive_minutes
-                .is_some_and(|minutes| minutes < 0)
-            {
-                return Err(invalid_effect_input(OPERATION, "negative cutoff"));
-            }
             if patch.sidebar_stopped_limit.is_some_and(|limit| limit < 0) {
                 return Err(invalid_effect_input(OPERATION, "negative sidebar window"));
             }
@@ -2406,7 +2392,6 @@ impl RemoteSessionBackend {
                 appearance_settings: patch.appearance_settings.as_ref(),
                 notification_settings: patch.notification_settings.as_ref(),
                 experimental_settings: patch.experimental_settings.as_ref(),
-                auto_stop_archive_minutes: patch.auto_stop_archive_minutes,
                 sidebar_stopped_limit: patch.sidebar_stopped_limit,
                 browser_default_access: patch.browser_default_access.as_deref(),
                 mcp_nonchild_write_access: patch.mcp_nonchild_write_access.as_deref(),

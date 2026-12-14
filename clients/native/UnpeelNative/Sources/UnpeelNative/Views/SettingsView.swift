@@ -528,7 +528,6 @@ private struct HostAdvancedSettingsPanel: View {
 
     @State private var errorMessage: String?
     /// Optimistic picks, reconciled when the refreshed snapshot lands.
-    @State private var draftMinutes: Int?
     @State private var draftLimit: Int?
 
     private var scopeName: String {
@@ -546,9 +545,7 @@ private struct HostAdvancedSettingsPanel: View {
                     SettingsPaneHeader(
                         title: "Advanced",
                         description: "\(scopeName)'s cleanup behavior, applied "
-                            + "over the Host connection — the Host's own "
-                            + "auto-stop sweep uses these; the app never "
-                            + "stops sessions on its own. Memory diagnostics are "
+                            + "over the Host connection. Memory diagnostics are "
                             + "per-instance and live in each workspace's own "
                             + "window."
                     )
@@ -557,23 +554,6 @@ private struct HostAdvancedSettingsPanel: View {
 
                 if let settings {
                     Section {
-                        Picker(
-                            "Auto-stop inactive terminals",
-                            selection: Binding(
-                                get: { draftMinutes ?? settings.autoStopArchiveMinutes },
-                                set: { minutes in
-                                    draftMinutes = minutes
-                                    apply(RemoteWorkspaceSettingsPatch(
-                                        autoStopArchiveMinutes: minutes
-                                    ))
-                                }
-                            )
-                        ) {
-                            ForEach(UnpeelStore.autoStopMinuteOptions, id: \.self) { minutes in
-                                Text(UnpeelStore.autoStopLabel(for: minutes)).tag(minutes)
-                            }
-                        }
-
                         Picker(
                             "Stopped sessions to keep",
                             selection: Binding(
@@ -593,9 +573,7 @@ private struct HostAdvancedSettingsPanel: View {
                     } header: {
                         SettingsSectionHeader(
                             title: "Cleanup",
-                            description: "Idle sessions on \(scopeName) get the "
-                                + "same treatment as Stop: the row stays, ready "
-                                + "to Resume. Each project keeps its newest "
+                            description: "Each project on \(scopeName) keeps its newest "
                                 + "stopped sessions up to the limit; older ones "
                                 + "are removed (pinned and unread ones are kept)."
                         )
@@ -621,7 +599,6 @@ private struct HostAdvancedSettingsPanel: View {
         }
         // Server truth arrived — drop the optimistic layer.
         .onChange(of: settings) { _ in
-            draftMinutes = nil
             draftLimit = nil
         }
     }
@@ -4478,26 +4455,6 @@ struct AdvancedSettingsPanel: View {
         Section {
             LabeledContent {
                 Picker(
-                    "Auto-stop inactive terminals",
-                    selection: Binding(
-                        get: { store.autoStopMinutes },
-                        set: { store.setAutoStopMinutes($0) }
-                    )
-                ) {
-                    ForEach(UnpeelStore.autoStopMinuteOptions, id: \.self) { minutes in
-                        Text(UnpeelStore.autoStopLabel(for: minutes)).tag(minutes)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 150)
-            } label: {
-                Text("Auto-stop inactive terminals")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.foreground)
-            }
-            LabeledContent {
-                Picker(
                     "Stopped sessions to keep",
                     selection: Binding(
                         get: { store.sidebarVisibleSessionLimit },
@@ -4519,7 +4476,7 @@ struct AdvancedSettingsPanel: View {
         } header: {
             SettingsSectionHeader(
                 title: "Cleanup",
-                description: "Sessions that have stayed idle for the selected time are stopped — the same as clicking \"Stop\": the terminal stops and the row stays in the sidebar, where Resume continues the conversation. Sessions that keep working (including loops — any activity resets the clock), or that are pinned, selected, unread, or waiting for input, are left alone; plain shell terminals are never touched. Each project keeps its newest stopped sessions up to the limit; older ones are removed automatically, except pinned and unread ones. The agent's own history (for example claude --resume) still has those conversations."
+                description: "Unpeel never stops a session on its own — idle terminals keep running until you stop them. Each project keeps its newest stopped sessions up to the limit; older ones are removed automatically, except pinned and unread ones. The agent's own history (for example claude --resume) still has those conversations."
             )
         }
     }

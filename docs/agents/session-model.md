@@ -212,15 +212,10 @@ pre-minted id or empty directory alone is not enough. Non-resumable live rows
 offer Remove instead. Older Controllers still send the retired
 `archived: true` organization patch; the Host runs Stop for it.
 
-The single Settings ▸ Advanced ▸ Cleanup picker is **"Auto-stop inactive
-terminals"**: resumable sessions continuously idle past the cutoff get Stop —
-skipping pinned, unread-attention, busy, and any Session without exact
-durable resume evidence — and never delete anything. Its continuous-idle
-clock uses the same shared lifecycle timestamp as Recently updated; raw
-terminal repaints cannot keep a hook-owned idle agent alive forever. The knob
-is shared state: `auto_stop_archive_minutes` in `app-state.json` (the key
-keeps its archive-era name; absent = on at 1 day, explicit 0 = off); the
-sweep runs in the `unpeel-serve` driver (`auto_stop.rs`).
+Nothing stops an idle Session automatically: a Session keeps running until
+the user stops or removes it, or until its PTY dies. The auto-stop sweep and
+its `auto_stop_archive_minutes` setting have been removed (see `serve.md`,
+"Auto-stop removed").
 
 ### Restart Recommendation API
 

@@ -2100,8 +2100,6 @@ struct NativeWorkspaceSettingsWire {
     notification_settings: Option<NativeNotificationSettingsWire>,
     #[serde(rename = "experimentalSettings")]
     experimental_settings: Option<NativeExperimentalSettingsWire>,
-    #[serde(rename = "autoStopArchiveMinutes")]
-    auto_stop_archive_minutes: Option<i64>,
     #[serde(rename = "sidebarStoppedLimit")]
     sidebar_stopped_limit: Option<i64>,
     #[serde(rename = "browserDefaultAccess")]
@@ -2222,7 +2220,6 @@ fn set_remote_workspace_settings(
                 workspaces: nested.workspaces,
             }
         }),
-        auto_stop_archive_minutes: wire.auto_stop_archive_minutes,
         sidebar_stopped_limit: wire.sidebar_stopped_limit,
         browser_default_access: wire.browser_default_access,
         mcp_nonchild_write_access: wire.mcp_nonchild_write_access,

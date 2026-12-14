@@ -2457,9 +2457,6 @@ public struct RemoteWorkspaceSettingsPatch: Codable, Equatable, Sendable {
     public let appearanceSettings: RemoteAppearanceSettingsUpdate?
     public let notificationSettings: RemoteNotificationSettingsUpdate?
     public let experimentalSettings: RemoteExperimentalSettingsUpdate?
-    /// Auto-stop inactive terminals after this many minutes. The wire key
-    /// keeps its legacy name for compatibility; archive itself is gone.
-    public let autoStopArchiveMinutes: Int?
     public let sidebarStoppedLimit: Int?
     public let browserDefaultAccess: String?
     public let mcpNonchildWriteAccess: String?
@@ -2474,7 +2471,6 @@ public struct RemoteWorkspaceSettingsPatch: Codable, Equatable, Sendable {
         appearanceSettings: RemoteAppearanceSettingsUpdate? = nil,
         notificationSettings: RemoteNotificationSettingsUpdate? = nil,
         experimentalSettings: RemoteExperimentalSettingsUpdate? = nil,
-        autoStopArchiveMinutes: Int? = nil,
         sidebarStoppedLimit: Int? = nil,
         browserDefaultAccess: String? = nil,
         mcpNonchildWriteAccess: String? = nil,
@@ -2488,7 +2484,6 @@ public struct RemoteWorkspaceSettingsPatch: Codable, Equatable, Sendable {
         self.appearanceSettings = appearanceSettings
         self.notificationSettings = notificationSettings
         self.experimentalSettings = experimentalSettings
-        self.autoStopArchiveMinutes = autoStopArchiveMinutes
         self.sidebarStoppedLimit = sidebarStoppedLimit
         self.browserDefaultAccess = browserDefaultAccess
         self.mcpNonchildWriteAccess = mcpNonchildWriteAccess
@@ -2503,7 +2498,7 @@ public struct RemoteWorkspaceSettingsPatch: Codable, Equatable, Sendable {
             && appearanceSettings == nil
             && notificationSettings == nil
             && experimentalSettings == nil
-            && autoStopArchiveMinutes == nil && sidebarStoppedLimit == nil
+            && sidebarStoppedLimit == nil
             && browserDefaultAccess == nil && mcpNonchildWriteAccess == nil
             && computerAccess == nil && mcpWorktreeAccess == nil
             && mcpAutoAddBrowserScreenshots == nil
@@ -2523,9 +2518,9 @@ public struct RemoteWorkspaceSettings: Codable, Equatable, Sendable {
     public let appearanceSettings: RemoteAppearanceSettings?
     public let notificationSettings: RemoteNotificationSettings?
     public let experimentalSettings: RemoteExperimentalSettings?
-    /// Auto-stop inactive terminals after this many minutes. The wire key
-    /// keeps its legacy name for compatibility; archive itself is gone.
-    public let autoStopArchiveMinutes: Int
+    // `autoStopArchiveMinutes` is retired (Hosts no longer stop idle
+    // Sessions). Hosts still send it pinned to 0 for released Controllers,
+    // which decode it as required; this one ignores it.
     public let sidebarStoppedLimit: Int
     public let browserDefaultAccess: String
     public let mcpNonchildWriteAccess: String
@@ -2542,7 +2537,6 @@ public struct RemoteWorkspaceSettings: Codable, Equatable, Sendable {
         appearanceSettings: RemoteAppearanceSettings? = nil,
         notificationSettings: RemoteNotificationSettings? = nil,
         experimentalSettings: RemoteExperimentalSettings? = nil,
-        autoStopArchiveMinutes: Int,
         sidebarStoppedLimit: Int,
         browserDefaultAccess: String,
         mcpNonchildWriteAccess: String,
@@ -2558,7 +2552,6 @@ public struct RemoteWorkspaceSettings: Codable, Equatable, Sendable {
         self.appearanceSettings = appearanceSettings
         self.notificationSettings = notificationSettings
         self.experimentalSettings = experimentalSettings
-        self.autoStopArchiveMinutes = autoStopArchiveMinutes
         self.sidebarStoppedLimit = sidebarStoppedLimit
         self.browserDefaultAccess = browserDefaultAccess
         self.mcpNonchildWriteAccess = mcpNonchildWriteAccess

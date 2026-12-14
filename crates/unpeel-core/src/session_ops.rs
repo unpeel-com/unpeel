@@ -1329,7 +1329,7 @@ pub fn last_activity_ms(session_id: &str, command: &str) -> Option<u64> {
         // turn — its creation time is the honest answer.
         let foreground = mtime("last-hook-event.json");
         // A child can finish long after the main Stop. Its current-generation
-        // directory changes on marker creation/removal, so unread and auto-stop
+        // directory changes on marker creation/removal, so unread and Recent
         // clocks follow that finish without overwriting the foreground seed.
         let background = if dir.join("background-hooks").is_dir() {
             crate::session_host::load_manifest(session_id).and_then(|manifest| {

@@ -908,22 +908,19 @@ pub fn project_organization_response(
     (200, json!({ "ok": true }))
 }
 
-/// Canonical option lists for the workspace behavior knobs. The TUI's
-/// `AUTO_STOP_ARCHIVE_MINUTE_OPTIONS` and unpeel-serve's
-/// `SIDEBAR_STOPPED_LIMIT_OPTIONS` mirror these (they cannot depend on this
-/// crate's callers) — keep all three in sync.
-const WORKSPACE_AUTO_STOP_MINUTE_OPTIONS: [i64; 7] = [0, 30, 60, 120, 240, 480, 1440];
+/// Canonical option list for the sidebar stopped-row window. unpeel-serve's
+/// `SIDEBAR_STOPPED_LIMIT_OPTIONS` mirrors it (it cannot depend on this
+/// crate's callers) — keep both in sync.
 const WORKSPACE_SIDEBAR_LIMIT_OPTIONS: [i64; 6] = [0, 3, 5, 10, 15, 25];
 
 /// The workspace's Host-owned settings as a camelCase wire object, read from
 /// the raw app-state document with the same fallbacks each consumer applies
-/// (absent auto-stop = on at the default cutoff; absent access = its default).
+/// (absent access = its default).
+///
+/// `autoStopArchiveMinutes` is retired: Hosts no longer stop idle Sessions.
+/// Released Controllers decode it as a required field, so it stays on the
+/// wire pinned to 0 ("off") and patches carrying it are accepted and ignored.
 pub fn wire_workspace_settings(state: &Value) -> Value {
-    let minutes = state
-        .get("auto_stop_archive_minutes")
-        .and_then(Value::as_i64)
-        .filter(|value| WORKSPACE_AUTO_STOP_MINUTE_OPTIONS.contains(value))
-        .unwrap_or(120);
     let limit = state
         .get("sidebar_stopped_limit")
         .and_then(Value::as_i64)
@@ -937,7 +934,7 @@ pub fn wire_workspace_settings(state: &Value) -> Value {
             .unwrap_or_else(|| default.to_owned())
     };
     json!({
-        "autoStopArchiveMinutes": minutes,
+        "autoStopArchiveMinutes": 0,
         "pluginActivation": state.get("plugin_activation").cloned().unwrap_or_else(|| json!({})),
         "pluginOrder": state.get("plugin_order").cloned().unwrap_or_else(|| json!([])),
         "sidebarStoppedLimit": limit,
@@ -1126,18 +1123,8 @@ pub fn workspace_settings_response(body: &Value) -> (u16, Value) {
         Err(message) => return (400, error(&message)),
     };
 
-    let minutes = match body.get("autoStopArchiveMinutes") {
-        None | Some(Value::Null) => None,
-        Some(value) => match value.as_i64() {
-            Some(minutes) if WORKSPACE_AUTO_STOP_MINUTE_OPTIONS.contains(&minutes) => Some(minutes),
-            _ => {
-                return (
-                    400,
-                    error("autoStopArchiveMinutes must be one of 0, 30, 60, 120, 240, 480, 1440"),
-                )
-            }
-        },
-    };
+    // `autoStopArchiveMinutes` (retired) is deliberately not read: a released
+    // Controller may still send it, and it must neither fail nor apply.
     let limit = match body.get("sidebarStoppedLimit") {
         None | Some(Value::Null) => None,
         Some(value) => match value.as_i64() {
@@ -1313,7 +1300,6 @@ pub fn workspace_settings_response(body: &Value) -> (u16, Value) {
 
     if plugin_order.is_none()
         && plugin_patch.is_none()
-        && minutes.is_none()
         && limit.is_none()
         && browser.is_none()
         && mcp_write.is_none()
@@ -1336,9 +1322,6 @@ pub fn workspace_settings_response(body: &Value) -> (u16, Value) {
         }
         if let Some((id, active)) = &plugin_patch {
             crate::plugins::apply_activation(object, id, *active)?;
-        }
-        if let Some(minutes) = minutes {
-            object.insert("auto_stop_archive_minutes".into(), minutes.into());
         }
         if let Some(limit) = limit {
             object.insert("sidebar_stopped_limit".into(), limit.into());
@@ -3289,8 +3272,8 @@ mod tests {
         assert_eq!(case(json!({})), 200, "empty patch is a successful no-op");
         assert_eq!(
             case(json!({ "autoStopArchiveMinutes": 45 })),
-            400,
-            "cutoff must be a whitelisted option"
+            200,
+            "the retired auto-stop cutoff is accepted and ignored, never a 400"
         );
         assert_eq!(
             case(json!({ "sidebarStoppedLimit": 7 })),
@@ -3356,7 +3339,10 @@ mod tests {
                 "browser_mcp": false
             }
         }));
-        assert_eq!(wire["autoStopArchiveMinutes"], 60);
+        assert_eq!(
+            wire["autoStopArchiveMinutes"], 0,
+            "retired: pinned off for released Controllers, whatever the file says"
+        );
         assert_eq!(wire["sidebarStoppedLimit"], 5, "absent = default window");
         assert_eq!(wire["browserDefaultAccess"], "off");
         assert_eq!(wire["mcpNonchildWriteAccess"], "ask");

@@ -235,7 +235,7 @@ def body(case):
         run_cli(home, ["presets", "add", "skew", "echo skew"], expect_ok=True)
         run_cli(home, ["presets", "edit", "skew", "--command", "echo skewed"], expect_ok=True)
         run_cli(home, ["presets", "remove", "skew"], expect_ok=True)
-        run_cli(home, ["settings", "set", "auto_stop_archive_minutes", "60"], expect_ok=True)
+        run_cli(home, ["settings", "set", "sidebar_stopped_limit", "10"], expect_ok=True)
         old_listed = old_cli(old_bin, home, ["ls"])
         case.check(
             "the old CLI lists a manifest carrying fields it has never seen",
@@ -257,8 +257,8 @@ def body(case):
     )
     case.check(
         "a newer setting written beside the old Host is intact",
-        after.get("auto_stop_archive_minutes") == 60,
-        str(after.get("auto_stop_archive_minutes")),
+        after.get("sidebar_stopped_limit") == 10,
+        str(after.get("sidebar_stopped_limit")),
     )
     with open(home.path("session-order.json")) as handle:
         order = json.load(handle)

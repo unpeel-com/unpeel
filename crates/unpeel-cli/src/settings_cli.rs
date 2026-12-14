@@ -24,7 +24,6 @@ Script this workspace's allowlisted settings:
   mcp_nonchild_write_access            ask | allow | deny
   mcp_worktree_access                  true | false
   mcp_auto_add_browser_screenshots     true | false
-  auto_stop_archive_minutes            0 | 30 | 60 | 120 | 240 | 480 | 1440
   sidebar_stopped_limit                0 | 3 | 5 | 10 | 15 | 25 (stopped sessions kept per group)
   theme                                system | light | dark
 
@@ -41,25 +40,22 @@ enum SettingKey {
     ComputerAccess,
     McpWorktreeAccess,
     McpAutoAddBrowserScreenshots,
-    AutoStopArchiveMinutes,
     SidebarStoppedLimit,
     Theme,
 }
 
 /// The same value sets the Host's `settings.workspace.set` whitelist accepts
 /// (`controller_host.rs`) — keep them in sync.
-const AUTO_STOP_MINUTE_OPTIONS: [u64; 7] = [0, 30, 60, 120, 240, 480, 1440];
 const SIDEBAR_LIMIT_OPTIONS: [u64; 6] = [0, 3, 5, 10, 15, 25];
 
 impl SettingKey {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 8] = [
         Self::SessionsMcp,
         Self::BrowserMcp,
         Self::BrowserDefaultAccess,
         Self::McpNonchildWriteAccess,
         Self::McpWorktreeAccess,
         Self::McpAutoAddBrowserScreenshots,
-        Self::AutoStopArchiveMinutes,
         Self::SidebarStoppedLimit,
         Self::Theme,
     ];
@@ -75,7 +71,6 @@ impl SettingKey {
             "computer_access" => Ok(Self::ComputerAccess),
             "mcp_worktree_access" => Ok(Self::McpWorktreeAccess),
             "mcp_auto_add_browser_screenshots" => Ok(Self::McpAutoAddBrowserScreenshots),
-            "auto_stop_archive_minutes" => Ok(Self::AutoStopArchiveMinutes),
             "sidebar_stopped_limit" => Ok(Self::SidebarStoppedLimit),
             "theme" => Ok(Self::Theme),
             _ => Err(format!(
@@ -99,7 +94,6 @@ impl SettingKey {
             Self::ComputerAccess => "computer_access",
             Self::McpWorktreeAccess => "mcp_worktree_access",
             Self::McpAutoAddBrowserScreenshots => "mcp_auto_add_browser_screenshots",
-            Self::AutoStopArchiveMinutes => "auto_stop_archive_minutes",
             Self::SidebarStoppedLimit => "sidebar_stopped_limit",
             Self::Theme => "theme",
         }
@@ -112,7 +106,6 @@ impl SettingKey {
             Self::McpNonchildWriteAccess => "ask, allow, or deny",
             Self::ComputerAccess => "ask, allow, or off",
             Self::McpWorktreeAccess | Self::McpAutoAddBrowserScreenshots => "true or false",
-            Self::AutoStopArchiveMinutes => "0, 30, 60, 120, 240, 480, or 1440 (0 = off)",
             Self::SidebarStoppedLimit => "0, 3, 5, 10, 15, or 25",
             Self::Theme => "system, light, or dark",
         }
@@ -145,12 +138,6 @@ impl SettingKey {
                     _ => return self.invalid_value(raw),
                 }
             }
-            Self::AutoStopArchiveMinutes => match normalized.parse::<u64>() {
-                Ok(minutes) if AUTO_STOP_MINUTE_OPTIONS.contains(&minutes) => {
-                    Value::Number(minutes.into())
-                }
-                _ => return self.invalid_value(raw),
-            },
             Self::SidebarStoppedLimit => match normalized.parse::<u64>() {
                 Ok(limit) if SIDEBAR_LIMIT_OPTIONS.contains(&limit) => Value::Number(limit.into()),
                 _ => return self.invalid_value(raw),
@@ -219,14 +206,6 @@ impl SettingKey {
                     .and_then(Value::as_bool)
                     .unwrap_or(true),
             ),
-            Self::AutoStopArchiveMinutes => Value::Number(
-                state
-                    .get("auto_stop_archive_minutes")
-                    .and_then(Value::as_u64)
-                    .filter(|minutes| AUTO_STOP_MINUTE_OPTIONS.contains(minutes))
-                    .unwrap_or(unpeel_serve::auto_stop::DEFAULT_MINUTES)
-                    .into(),
-            ),
             Self::SidebarStoppedLimit => Value::Number(
                 state
                     .get("sidebar_stopped_limit")
@@ -281,9 +260,6 @@ impl SettingKey {
             }
             Self::McpAutoAddBrowserScreenshots => {
                 state.insert("mcp_auto_add_browser_screenshots".into(), value);
-            }
-            Self::AutoStopArchiveMinutes => {
-                state.insert("auto_stop_archive_minutes".into(), value);
             }
             Self::SidebarStoppedLimit => {
                 state.insert("sidebar_stopped_limit".into(), value);
