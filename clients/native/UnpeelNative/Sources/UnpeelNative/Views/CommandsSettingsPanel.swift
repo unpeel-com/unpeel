@@ -104,7 +104,15 @@ struct CommandsSettingsPanel: View {
         .onAppear { runtime.requestImmediateRefresh() }
         .onDisappear { drag.detach() }
         .onChange(of: runtime.snapshot?.presets) { presets in
-            orderOverride = nil
+            // Keep the dropped order until the Host publishes it: clearing on
+            // any snapshot (an unrelated or pre-commit one) flicked the list
+            // back to the old order. A failed save clears it in commitOrder.
+            if let orderOverride, let presets,
+               presets.map(\.id).filter(Set(orderOverride).contains) == orderOverride.filter(Set(presets.map(\.id)).contains) {
+                self.orderOverride = nil
+            } else if presets == nil {
+                orderOverride = nil
+            }
             let byID = Dictionary((presets ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for (id, value) in enabledOverrides where byID[id]?.enabled == value || byID[id] == nil {
                 enabledOverrides.removeValue(forKey: id)

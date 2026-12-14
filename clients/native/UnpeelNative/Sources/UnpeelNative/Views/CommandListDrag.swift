@@ -27,6 +27,9 @@ final class CommandListDragController: ObservableObject {
     private var frozenFrames: [CGRect] = []
     private var sourceIndex = 0
     private var sourceHeight: CGFloat = 0
+    /// The list's real inter-row gap, measured from the frozen frames so the
+    /// displaced rows open a slot exactly the dragged row's size.
+    private var rowSpacing: CGFloat = 0
     private var grabOffset = NSPoint.zero
     private var grabYInRow: CGFloat = 0
     private var settling = false
@@ -71,7 +74,7 @@ final class CommandListDragController: ObservableObject {
     }
     func offset(for id: String) -> CGFloat {
         guard draggedID != nil, let index = frozenIDs.firstIndex(of: id) else { return 0 }
-        return Self.slotOffset(index: index, source: sourceIndex, target: targetIndex, stride: sourceHeight + 16)
+        return Self.slotOffset(index: index, source: sourceIndex, target: targetIndex, stride: sourceHeight + rowSpacing)
     }
     nonisolated static func slotOffset(index: Int, source: Int, target: Int, stride: CGFloat) -> CGFloat {
         if source < target && index > source && index <= target { return -stride }
@@ -161,6 +164,7 @@ final class CommandListDragController: ObservableObject {
         frozenFrames = ids.compactMap { rows[$0]?.view.map { container.convert($0.bounds, from: $0) } }
         guard frozenFrames.count == ids.count else { return }
         sourceIndex = index; targetIndex = index
+        rowSpacing = Self.rowSpacing(in: frozenFrames)
         let frame = frozenFrames[index]
         sourceHeight = frame.height
         grabYInRow = container.convert(window.convertPoint(fromScreen: press.screenPoint), from: nil).y - frame.minY
@@ -200,6 +204,13 @@ final class CommandListDragController: ObservableObject {
         guard origin != clip.bounds.origin else { return }
         clip.scroll(to: origin); scroll.reflectScrolledClipView(clip)
     }
+    /// Median gap between consecutive rows (0 for a single row).
+    nonisolated static func rowSpacing(in frames: [CGRect]) -> CGFloat {
+        guard frames.count > 1 else { return 0 }
+        let gaps = zip(frames, frames.dropFirst()).map { max(0, $1.minY - $0.maxY) }.sorted()
+        return gaps[gaps.count / 2]
+    }
+
     nonisolated static func destinationFrame(in frames: [CGRect], source: Int, target: Int) -> CGRect? {
         guard frames.indices.contains(source), frames.indices.contains(target) else { return nil }
         var frame = frames[source]
