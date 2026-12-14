@@ -391,6 +391,59 @@ final class UnpeelStore: ObservableObject {
         }
     }
 
+    /// Whether the sidebar temporarily shows the Activity list (blocked,
+    /// active, and ended sessions across every workspace) in place of the
+    /// project tree, footer, and workspace dots. A toggle on the titlebar
+    /// spinner/bell. Deliberately not persisted.
+    @Published var activitySidebarVisible = false
+
+    /// Scheduled agent jobs outside Unpeel (LaunchAgents) and the Sessions
+    /// whose conversations set them up. Shared by the project tree (clock
+    /// badge, Stop schedule) and the sidebar Activity list. Local only.
+    lazy var scheduledJobs: ScheduledJobsModel = {
+        let model = ScheduledJobsModel()
+        model.onChange = { [weak self] in self?.objectWillChange.send() }
+        return model
+    }()
+
+    func refreshScheduledJobs() {
+        guard selectedHostScope == .local else { return }
+        scheduledJobs.refresh(
+            projects: Array(displayProjectsByID.values),
+            sessions: Array(displaySessionsByID.values)
+        )
+    }
+
+    /// Active schedules this Session set up (its transcript names them).
+    func schedules(forSession sessionID: String) -> [ScheduledJob] {
+        guard selectedHostScope == .local else { return [] }
+        return scheduledJobs.jobs.filter {
+            !$0.disabled && scheduledJobs.owners[$0.label] == sessionID
+        }
+    }
+
+    /// Stop schedule from the tree: an explicit, confirmed, reversible
+    /// `launchctl disable` + `bootout` (the job file is kept).
+    func confirmStopSchedule(_ job: ScheduledJob) {
+        let alert = NSAlert()
+        alert.messageText = "Stop \(job.displayName)?"
+        alert.informativeText = "\(job.schedule) — it won't run again until you turn it back on from the Activity list. Its job file is kept."
+        alert.addButton(withTitle: "Stop schedule")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        scheduledJobs.stop(job, projects: Array(displayProjectsByID.values))
+    }
+
+    func toggleActivitySidebar() {
+        if activitySidebarVisible && !sidebarCollapsed {
+            activitySidebarVisible = false
+        } else {
+            if settingsVisible { closeSettings() }
+            if sidebarCollapsed { sidebarCollapsed = false }
+            activitySidebarVisible = true
+        }
+    }
+
     /// Sessions the user opted into a "finished" push notification for
     /// (`NativeOverlay.notifyWhenDoneKey`). Surfaced on
     /// `RemoteSessionSummary.notifyWhenDone` and read by the push dispatcher
@@ -3923,6 +3976,7 @@ final class UnpeelStore: ObservableObject {
         // The settings nav takes over the sidebar list area; drop the
         // main-pane library so Back always returns to the project tree.
         recentActivityVisible = false
+        activitySidebarVisible = false
         settingsVisible = true
     }
 
@@ -15583,6 +15637,10 @@ extension UnpeelStore {
             saveStartupPresentation(nodes: newNodes, summaries: snapshot.sessions)
             if !localHostProjectionReady {
                 localHostProjectionReady = true
+                // The launch-time scan ran before projects and Sessions
+                // existed, so it could link no job to a project or Session.
+                // Rescan now instead of waiting for the next minute.
+                refreshScheduledJobs()
             }
             // Provider-created worktree discovery used to ride the disk
             // rescan, which a Host client no longer performs. Keep it alive

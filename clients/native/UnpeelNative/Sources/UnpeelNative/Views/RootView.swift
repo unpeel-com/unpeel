@@ -336,21 +336,12 @@ struct RootView: View {
 
             // Global across every cached workspace. Remote project trees are
             // indexed when their bootstrap changes, not during this render.
+            // Toggles the sidebar between the project tree and the
+            // cross-workspace Activity list (SidebarActivityPanel).
             TitlebarActivityMenuButton(
                 model: store.globalActivityMenu,
-                onSelect: { item in
-                    store.revealGlobalActivitySession(
-                        workspaceKey: item.workspaceKey,
-                        sessionID: item.session.sessionID
-                    )
-                },
-                // The persisted history page remains local-only; remote rows
-                // are still all present in the dropdown itself.
-                onShowAll: store.selectedHostScope == .local
-                    ? { store.openRecentActivity() }
-                    : nil,
-                canMarkAllRead: { store.canMarkActivityItemsRead($0) },
-                onMarkAllRead: { store.markActivityItemsRead($0) }
+                isActive: store.activitySidebarVisible && !store.sidebarCollapsed,
+                onToggle: { store.toggleActivitySidebar() }
             )
 
             if store.selectedHostScope == .local {
@@ -745,27 +736,24 @@ struct ActivityMenuSessions {
 /// unread badges.
 struct TitlebarActivityMenuButton: View {
     @ObservedObject var model: GlobalActivityMenuModel
-    let onSelect: (GlobalActivityMenuItem) -> Void
-    /// Footer link: opens the app-wide "All recent" page.
-    let onShowAll: (() -> Void)?
-    let canMarkAllRead: ([GlobalActivityMenuItem]) -> Bool
-    let onMarkAllRead: ([GlobalActivityMenuItem]) -> Void
+    /// The sidebar is currently showing the Activity list.
+    let isActive: Bool
+    let onToggle: () -> Void
 
     @State private var hovering = false
-    @State private var showing = false
 
     private var activity: GlobalActivityMenuSessions { model.activity }
 
     private var glyphColor: Color {
         if !activity.blockers.isEmpty { return Theme.attention }
-        if hovering || showing { return Theme.foreground }
+        if hovering || isActive { return Theme.foreground }
         return Theme.genericSpinner
     }
 
     var body: some View {
         Button {
             model.refreshWorkspaceMetadata()
-            showing.toggle()
+            onToggle()
         } label: {
             Group {
                 if !activity.jobs.isEmpty {
@@ -787,34 +775,16 @@ struct TitlebarActivityMenuButton: View {
             }
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hovering || showing ? Theme.hoverRow : .clear)
+                    .fill(hovering || isActive ? Theme.hoverRow : .clear)
             )
         }
         .buttonStyle(.plain)
         .compatFocusEffectDisabled()
         .onHover { hovering = $0 }
-        .help(activity.blockers.isEmpty ? "Recent activity" : "Session blocked")
+        .help(isActive
+              ? "Back to workspace"
+              : (activity.blockers.isEmpty ? "Active sessions" : "Session blocked"))
         .animation(.easeInOut(duration: 0.12), value: hovering)
-        .popover(isPresented: $showing, arrowEdge: .bottom) {
-            ActivityMenuList(
-                jobs: activity.jobs,
-                blockers: activity.blockers,
-                finished: activity.finished,
-                onSelect: { item in
-                    showing = false
-                    onSelect(item)
-                },
-                onShowAll: onShowAll.map { action in {
-                    showing = false
-                    action()
-                } },
-                onMarkAllRead: canMarkAllRead(activity.finished)
-                    ? { onMarkAllRead(activity.finished) }
-                    : nil
-            )
-            .padding(6)
-            .frame(width: 360)
-        }
     }
 }
 
@@ -934,7 +904,7 @@ struct ActivityMenuList: View {
 /// history page and is always present, even when nothing is active or
 /// unread — the bell's guaranteed path to history. "Mark all as read"
 /// clears the Done group while it has rows.
-private struct ActivityMenuFooterRow: View {
+struct ActivityMenuFooterRow: View {
     let title: String
     let systemImage: String
     let onSelect: () -> Void
@@ -971,7 +941,7 @@ private struct ActivityMenuFooterRow: View {
 /// its project name, with a subtle hover highlight. A working session shows the
 /// CLI-colored braille loader on the left and the CLI logo on the right; a
 /// settled session shows the CLI logo on the left and an unread dot on the right.
-private struct TitlebarActivityMenuRow: View {
+struct TitlebarActivityMenuRow: View {
     let title: String
     /// Launch command, used to render the CLI/provider icon (claude, codex, …).
     let command: String

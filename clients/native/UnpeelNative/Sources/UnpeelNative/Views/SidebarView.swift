@@ -581,6 +581,11 @@ struct SidebarView: View {
                 if store.settingsVisible {
                     SettingsSidebarPanel(store: store)
                         .transition(.sidebarPanel(fromTrailing: true))
+                } else if store.activitySidebarVisible {
+                    // Temporary Activity mode (titlebar spinner/bell toggle):
+                    // only blocked, active, and ended sessions.
+                    SidebarActivityPanel(store: store, model: store.globalActivityMenu)
+                        .transition(.sidebarPanel(fromTrailing: true))
                 } else {
                     // The workspace carousel: ONE fixed-frame region exactly
                     // the LIST area's size (GeometryReader-measured, clipped,
@@ -605,6 +610,7 @@ struct SidebarView: View {
                 }
             }
             .animation(SidebarMotion.slide, value: store.settingsVisible)
+            .animation(SidebarMotion.slide, value: store.activitySidebarVisible)
             .frame(maxHeight: .infinity)
             // Clips the settings-nav slide; the carousel additionally clips
             // its own fixed-frame region, so a translated page can never
@@ -661,7 +667,10 @@ struct SidebarView: View {
             // from Settings too. The fixed-height shell prevents the settings
             // transition from moving the dots or the list above them.
             ZStack {
-                if !store.settingsVisible {
+                if store.activitySidebarVisible && !store.settingsVisible {
+                    SidebarActivityFooter(store: store, model: store.globalActivityMenu)
+                        .transition(.opacity)
+                } else if !store.settingsVisible {
                     SidebarFooter(
                         localVerbsVisible: store.canPickProjectFolder,
                         onAddProject: { store.addProjectFolder() },
@@ -678,12 +687,15 @@ struct SidebarView: View {
             // there is more than one workspace. Click switches; secondary-
             // click opens the complete workspace picker.
             .overlay {
-                SidebarWorkspaceDots(
-                    store: store,
-                    pager: workspacePager,
-                    pool: store.workspacePool
-                )
-                .padding(.bottom, 9.5)
+                if !store.activitySidebarVisible {
+                    SidebarWorkspaceDots(
+                        store: store,
+                        pager: workspacePager,
+                        pool: store.workspacePool
+                    )
+                    .padding(.bottom, 9.5)
+                    .transition(.opacity)
+                }
             }
             // The same sheet Settings ▸ Workspaces presents; the normal
             // footer's "+" popover opens it on the local tab.
@@ -699,6 +711,7 @@ struct SidebarView: View {
         // this sidebar VStack only — the content pane's Metal-backed terminal
         // lives outside it, so this stays a sidebar-local transaction.
         .animation(SidebarMotion.slide, value: store.settingsVisible)
+        .animation(SidebarMotion.slide, value: store.activitySidebarVisible)
         // The trackpad monitor drives the workspace carousel (the container
         // modifier on the list area above): same gating as the sidebar dots,
         // and inert while the settings nav occupies
@@ -709,7 +722,8 @@ struct SidebarView: View {
         // instantaneous cycle.
         .background {
             if WorkspaceFeature.pickerEnabled,
-               !store.settingsVisible {
+               !store.settingsVisible,
+               !store.activitySidebarVisible {
                 SidebarWorkspaceSwipeMonitor(
                     state: workspacePager,
                     rows: {
@@ -732,7 +746,15 @@ struct SidebarView: View {
         .overlay(alignment: .top) {
             SidebarTopGlassOverlay()
         }
+        // Scheduled-work scan (LaunchAgents + transcript links): now and
+        // every minute, so tree badges and the Activity list stay current.
+        .onAppear { store.refreshScheduledJobs() }
+        .onReceive(Self.scheduleTick) { _ in store.refreshScheduledJobs() }
     }
+
+    private static let scheduleTick = Timer.publish(
+        every: 60, on: .main, in: .common
+    ).autoconnect()
 
     private var projectTreePanel: some View {
         ScrollViewReader { proxy in
@@ -1663,6 +1685,7 @@ struct ProjectNodeView: View {
             isEditing: store.editingSessionID == session.id
                 && store.editingSessionSurface == .sidebar,
             notifyWhenDone: store.notifyWhenDoneSessionIDs.contains(session.id),
+            schedules: store.schedules(forSession: session.id),
             canRestart: store.sessionCanRestart(session.id),
             canResumeAgent: store.sessionCanResumeAgent(session.id),
             canStop: store.sessionCanStop(session.id),
@@ -1706,6 +1729,7 @@ struct ProjectNodeView: View {
             onCopyTranscript: {
                 store.copyTranscriptMarkdown($0, entries: $1)
             },
+            onStopSchedule: { store.confirmStopSchedule($0) },
             agentAccessRole: store.canSetAgentAccess(session.id)
                 ? store.agentAccessRole(for: session.id)
                 : nil,
@@ -2861,6 +2885,9 @@ struct SessionRowView: View {
     var isEditing = false
     /// Whether this session is opted into a "finished" phone push.
     var notifyWhenDone = false
+    /// Schedules (LaunchAgents) this Session set up: a clock badge on the
+    /// runtime mark and a Stop schedule item per job in the context menu.
+    var schedules: [ScheduledJob] = []
     /// Whether Resume continues this stopped Session's provider conversation.
     /// Gates the Resume item
     /// (ProviderCapabilities.canRestart).
@@ -2911,6 +2938,7 @@ struct SessionRowView: View {
     /// host using the shared Settings ▸ Transcripts content toggles). The Int
     /// is the flyout's range pick: entry count, or 0 for the whole conversation.
     var onCopyTranscript: (String, Int) -> Void = { _, _ in }
+    var onStopSchedule: (ScheduledJob) -> Void = { _ in }
     /// This agent session's Agent access role (Read / Write / Create &
     /// remove); nil hides the submenu (not an agent, or not this Mac's Host).
     var agentAccessRole: McpRole? = nil
@@ -3051,7 +3079,8 @@ struct SessionRowView: View {
                 SessionCommandIconPresentation(
                     command: session.presentationCommand,
                     items: paneItems,
-                    onFocus: onFocusPane
+                    onFocus: onFocusPane,
+                    scheduled: !schedules.isEmpty
                 )
                 .padding(.leading, 3)
             }
@@ -3186,6 +3215,12 @@ struct SessionRowView: View {
         // features, so keep it as a direct session-level action.
         Button("Copy session ID") {
             copyToPasteboard("Unpeel Session ID: \(session.id)")
+        }
+        // Schedules this Session set up (its transcript names the job).
+        ForEach(schedules) { job in
+            Button("Stop schedule “\(job.displayName)” (\(job.schedule))…") {
+                onStopSchedule(job)
+            }
         }
         Divider()
         // Stop is the non-destructive "clear it out": kill the hosted
@@ -3536,11 +3571,25 @@ private struct SessionCommandIconPresentation: View {
     let command: String
     let items: [UnpeelStore.PaneSidebarItem]
     let onFocus: (String) -> Void
+    /// The Session set up scheduled work: a small clock badge on the mark.
+    var scheduled = false
 
     var body: some View {
         Group {
             if items.isEmpty {
                 SessionCommandIcon(command: command)
+                    .overlay(alignment: .bottomTrailing) {
+                        if scheduled {
+                            Image(systemName: "clock.fill")
+                                .font(.system(size: 7, weight: .bold))
+                                .foregroundStyle(Theme.foreground)
+                                .padding(1)
+                                .background(Circle().fill(Theme.terminalBackground))
+                                .offset(x: 3, y: 3)
+                                .help("Has scheduled work")
+                                .accessibilityLabel("Has scheduled work")
+                        }
+                    }
                     .transition(.scale(scale: 0.82).combined(with: .opacity))
             } else {
                 SessionCommandIconStack(items: items, onFocus: onFocus)
