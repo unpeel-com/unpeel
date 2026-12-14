@@ -24,51 +24,27 @@ struct SidebarActivityPanel: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
-                let recent = recentEntries
-                if recentLoading && activity.rowCount == 0 {
-                    // Nothing knowable yet: skeleton only, no empty-state flash.
-                    sectionLabel("Recent")
-                    SidebarRecentSkeleton()
-                        .transition(.opacity)
-                } else if activity.rowCount == 0 && recent.isEmpty && schedules.isEmpty {
+                let items = listItems
+                if items.isEmpty {
                     emptyState
                 } else {
-                    // Attention is actionable, so blockers lead Active.
-                    if !activity.blockers.isEmpty || !activity.jobs.isEmpty {
-                        sectionLabel("Active")
-                        rows(activity.blockers, blocked: true)
-                        rows(activity.jobs, working: true)
-                    }
-                    if !activity.finished.isEmpty {
-                        sectionLabel("Unread")
-                        rows(activity.finished, unread: true)
-                    }
-                    if recentLoading {
-                        sectionLabel("Recent")
-                        SidebarRecentSkeleton()
+                    // One ForEach keyed by Session id across every section,
+                    // so a Session that stops spinning SLIDES from Active to
+                    // Unread/Recent instead of vanishing and reappearing.
+                    ForEach(items) { item in
+                        itemView(item)
                             .transition(.opacity)
-                    } else if !recent.isEmpty {
-                        sectionLabel("Recent")
-                        ForEach(recent) { entry in
-                            recentRow(entry).transition(.opacity)
-                        }
-                    }
-                    if !schedules.isEmpty {
-                        sectionLabel("Scheduled")
-                        ForEach(schedules) { schedule in
-                            scheduledRow(schedule).transition(.opacity)
-                        }
                     }
                 }
             }
+            .animation(
+                SidebarMotion.reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86),
+                value: listItems.map(\.id)
+            )
             .padding(EdgeInsets(
                 top: SidebarListPageMetrics.topInset, leading: 8,
                 bottom: 12, trailing: 8
             ))
-            .animation(
-                SidebarMotion.reduceMotion ? nil : .easeOut(duration: 0.25),
-                value: recentLoading
-            )
         }
         .scrollIndicators(.hidden)
         .mask(SidebarListFadeMask())
@@ -189,6 +165,83 @@ struct SidebarActivityPanel: View {
 
     /// Newest activity-log entry per session, minus sessions already shown
     /// under Active/Unread. The log is Local-only (like the Recent page).
+    // MARK: - One keyed list
+
+    private enum ActivityListItem: Identifiable {
+        case header(String)
+        case skeleton
+        case activity(GlobalActivityMenuItem, ActivityRowKind)
+        case recent(ActivityLogEntry)
+        case schedule(SessionSchedule)
+
+        /// Session rows share one id space across sections — that shared
+        /// identity is what lets a row animate between sections.
+        var id: String {
+            switch self {
+            case let .header(title): return "header:" + title
+            case .skeleton: return "skeleton"
+            case let .activity(item, _): return "session:" + item.session.sessionID
+            case let .recent(entry): return "session:" + entry.sessionID
+            case let .schedule(schedule): return "schedule:" + schedule.id
+            }
+        }
+    }
+
+    private enum ActivityRowKind { case blocked, working, unread }
+
+    private var listItems: [ActivityListItem] {
+        var items: [ActivityListItem] = []
+        var seen = Set<String>()
+        func add(_ item: ActivityListItem) {
+            if seen.insert(item.id).inserted { items.append(item) }
+        }
+        let recent = recentEntries
+        if recentLoading && activity.rowCount == 0 {
+            // Nothing knowable yet: skeleton only, no empty-state flash.
+            add(.header("Recent"))
+            add(.skeleton)
+            return items
+        }
+        // Attention is actionable, so blockers lead Active.
+        if !activity.blockers.isEmpty || !activity.jobs.isEmpty {
+            add(.header("Active"))
+            activity.blockers.forEach { add(.activity($0, .blocked)) }
+            activity.jobs.forEach { add(.activity($0, .working)) }
+        }
+        if !activity.finished.isEmpty {
+            add(.header("Unread"))
+            activity.finished.forEach { add(.activity($0, .unread)) }
+        }
+        if recentLoading {
+            add(.header("Recent"))
+            add(.skeleton)
+        } else if !recent.isEmpty {
+            add(.header("Recent"))
+            recent.forEach { add(.recent($0)) }
+        }
+        if !schedules.isEmpty {
+            add(.header("Scheduled"))
+            schedules.forEach { add(.schedule($0)) }
+        }
+        return items
+    }
+
+    @ViewBuilder
+    private func itemView(_ item: ActivityListItem) -> some View {
+        switch item {
+        case let .header(title):
+            sectionLabel(title)
+        case .skeleton:
+            SidebarRecentSkeleton()
+        case let .activity(activityItem, kind):
+            activityRow(activityItem, kind: kind)
+        case let .recent(entry):
+            recentRow(entry)
+        case let .schedule(schedule):
+            scheduledRow(schedule)
+        }
+    }
+
     private var recentEntries: [ActivityLogEntry] {
         guard store.selectedHostScope == .local else { return [] }
         var seen = Set(
@@ -336,37 +389,27 @@ struct SidebarActivityPanel: View {
         .contextMenu { sessionMenu(entry.sessionID) }
     }
 
-    @ViewBuilder
-    private func rows(
-        _ items: [GlobalActivityMenuItem],
-        unread: Bool = false,
-        working: Bool = false,
-        blocked: Bool = false
-    ) -> some View {
-        if !items.isEmpty {
-            ForEach(items) { item in
-                TitlebarActivityMenuRow(
-                    title: item.session.title,
-                    command: item.session.command,
-                    workspace: item.workspaceName,
-                    workspaceTint: item.workspaceTint,
-                    projectPath: item.session.projectPath,
-                    status: item.session.status,
-                    alertBody: item.session.alertBody,
-                    unread: unread,
-                    working: working,
-                    blocked: blocked
-                ) {
-                    // Stay in Activity mode: open the session in the content
-                    // pane; the toggle returns to the tree when the user wants.
-                    store.revealGlobalActivitySession(
-                        workspaceKey: item.workspaceKey,
-                        sessionID: item.session.sessionID
-                    )
-                }
-                .contextMenu { sessionMenu(item.session.sessionID) }
-            }
+    private func activityRow(_ item: GlobalActivityMenuItem, kind: ActivityRowKind) -> some View {
+        TitlebarActivityMenuRow(
+            title: item.session.title,
+            command: item.session.command,
+            workspace: item.workspaceName,
+            workspaceTint: item.workspaceTint,
+            projectPath: item.session.projectPath,
+            status: item.session.status,
+            alertBody: item.session.alertBody,
+            unread: kind == .unread,
+            working: kind == .working,
+            blocked: kind == .blocked
+        ) {
+            // Stay in Activity mode: open the session in the content
+            // pane; the toggle returns to the tree when the user wants.
+            store.revealGlobalActivitySession(
+                workspaceKey: item.workspaceKey,
+                sessionID: item.session.sessionID
+            )
         }
+        .contextMenu { sessionMenu(item.session.sessionID) }
     }
 
     private var emptyState: some View {
