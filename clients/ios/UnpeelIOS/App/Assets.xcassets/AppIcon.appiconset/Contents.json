@@ -10,7 +10,7 @@
       "appearances" : [
         { "appearance" : "luminosity", "value" : "dark" }
       ],
-      "filename" : "AppIcon-Dark-1024.png",
+      "filename" : "AppIcon-1024.png",
       "idiom" : "universal",
       "platform" : "ios",
       "size" : "1024x1024"
