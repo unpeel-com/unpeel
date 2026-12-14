@@ -1174,6 +1174,7 @@ struct SessionSidebarView: View {
             paneChild: paneChild,
             needsAttention: store.sessionNeedsMcpApprovalAttention(session.id),
             tintHue: store.hostTintHue,
+            scheduled: store.hasEnabledSchedule(session.id),
             onOrganize: { store.presentSessionOrganize(for: session) }
         ) {
             store.select(session)
@@ -2123,6 +2124,8 @@ private struct MacStyleSessionRow: View {
     var needsAttention = false
     /// The active Host's workspace tint hue — washes the selected chip.
     var tintHue: Double? = nil
+    /// A session schedule that is on types into this Session (clock mark).
+    var scheduled = false
     /// Long-press ("deep press") the row to open the rename/pin sheet for this
     /// session — the same sheet a long-press on the terminal title opens.
     var onOrganize: (() -> Void)? = nil
@@ -2186,6 +2189,12 @@ private struct MacStyleSessionRow: View {
                 if session.notifyWhenDone {
                     SharedChromeIconView(icon: .bell, size: 11)
                         .foregroundStyle(IOSSidebarTheme.mutedForeground)
+                }
+                if scheduled {
+                    Image(systemName: "clock")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(IOSSidebarTheme.mutedForeground)
+                        .accessibilityLabel("Scheduled")
                 }
                 // TimelineView keeps the relative age ticking: with the poll
                 // equality gate in place, an idle fleet never re-renders, so

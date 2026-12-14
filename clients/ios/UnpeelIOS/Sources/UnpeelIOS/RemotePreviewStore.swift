@@ -1096,6 +1096,46 @@ public final class RemotePreviewStore {
         }
     }
 
+    /// Whether the Host publishes and edits session schedules (protocol
+    /// minor 27). Older Hosts hide every schedule affordance.
+    public var supportsSchedules: Bool {
+        snapshot.hostProtocol?.isCompatible() == true
+            && snapshot.hostProtocol?.supports(RemoteControlProtocol.schedulesSetCapability) == true
+    }
+
+    /// Every schedule bound to this Session, on ones first.
+    public func schedules(forSession sessionID: String) -> [RemoteScheduleSummary] {
+        (snapshot.schedules ?? [])
+            .filter { $0.sessionID == sessionID }
+            .sorted { $0.enabled && !$1.enabled }
+    }
+
+    public func hasEnabledSchedule(_ sessionID: String) -> Bool {
+        snapshot.schedules?.contains { $0.sessionID == sessionID && $0.enabled } ?? false
+    }
+
+    /// Send one schedule edit, then refresh so the sheet and badge update
+    /// now. Returns the Host's error text on failure.
+    public func updateSchedule(_ request: RemoteScheduleRequest) async -> String? {
+        do {
+            try await client.updateSchedule(request)
+            _ = await loadFromBridge()
+            return nil
+        } catch {
+            let message = Self.scheduleErrorMessage(error)
+            lastError = message
+            return message
+        }
+    }
+
+    private static func scheduleErrorMessage(_ error: Error) -> String {
+        if let error = error as? RemoteMacClientError,
+           let message = error.serverMessage, !message.isEmpty {
+            return message.prefix(1).uppercased() + message.dropFirst()
+        }
+        return "Could not update the schedule. Check the connection to your Mac."
+    }
+
     /// Persist a hold-to-reorder drop: the combined pinned + regular order
     /// for one project, exactly as a desktop drag commits it. The local
     /// snapshot is reordered immediately so the dropped arrangement holds

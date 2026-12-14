@@ -168,6 +168,10 @@ struct SessionOrganizeSheet: View {
                     }
                 }
 
+                if store.supportsSchedules {
+                    SessionSchedulesSection(store: store, session: session)
+                }
+
                 Section {
                     if canResumeAgent {
                         Button {

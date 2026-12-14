@@ -5,7 +5,7 @@ import Security
 public enum RemoteControlProtocol {
     public static let version = 1
     public static let hostMajorVersion = 1
-    public static let hostMinorVersion = 25
+    public static let hostMinorVersion = 27
     public static let gitSettingsReadCapability = "settings.git.read"
     public static let gitSettingsSetCapability = "settings.git.set"
     public static let resumableArtifactUploadCapability = "artifact.upload.resumable"
@@ -35,6 +35,99 @@ public enum RemoteControlProtocol {
     /// on the Host; bootstrap's `availableAgents` rows say whether one exists
     /// and whether it is installed.
     public static let integrationsInstallCapability = "integrations.install"
+    /// Bootstrap carries `schedules` (session schedules: the Host types a
+    /// schedule's text into its Session when due). Protocol minor 27.
+    public static let schedulesReadCapability = "schedules.read"
+    /// `POST /mobile/schedules`: create, pause, resume, runNow, remove.
+    public static let schedulesSetCapability = "schedules.set"
+}
+
+/// One session schedule (capability `schedules.read`): bound to one
+/// Session; when due, the Host types `text` into it.
+public struct RemoteScheduleSummary: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let sessionID: String
+    public let text: String
+    /// Host-rendered timing, e.g. "daily 09:05", "Mon–Fri 09:05", "every 30 min".
+    public let when: String
+    public let enabled: Bool
+    /// "user" or "session:<id>".
+    public let createdBy: String?
+    public let nextRunAtUnixMs: Int64?
+    public let lastRunAtUnixMs: Int64?
+    /// "delivered", "skipped: …", "failed: …".
+    public let lastResult: String?
+
+    public init(
+        id: String,
+        sessionID: String,
+        text: String,
+        when: String,
+        enabled: Bool,
+        createdBy: String? = nil,
+        nextRunAtUnixMs: Int64? = nil,
+        lastRunAtUnixMs: Int64? = nil,
+        lastResult: String? = nil
+    ) {
+        self.id = id
+        self.sessionID = sessionID
+        self.text = text
+        self.when = when
+        self.enabled = enabled
+        self.createdBy = createdBy
+        self.nextRunAtUnixMs = nextRunAtUnixMs
+        self.lastRunAtUnixMs = lastRunAtUnixMs
+        self.lastResult = lastResult
+    }
+
+    /// First line of the message.
+    public var title: String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        return line.isEmpty ? "Scheduled message" : line
+    }
+
+    public var nextRun: Date? {
+        nextRunAtUnixMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+    }
+}
+
+/// `POST /mobile/schedules` (capability `schedules.set`). `create` needs
+/// `sessionID`, `text`, and exactly one timing: `time` ("HH:MM", Host local
+/// time, optional `weekdays`), `everyMinutes` (≥ 5), or `inMinutes` (once).
+/// The other actions need `scheduleID`.
+public struct RemoteScheduleRequest: Codable, Equatable, Sendable {
+    public enum Action: String, Codable, Sendable {
+        case create, pause, resume, runNow, remove
+    }
+
+    public var action: Action
+    public var scheduleID: String?
+    public var sessionID: String?
+    public var text: String?
+    public var time: String?
+    public var weekdays: [String]?
+    public var everyMinutes: Int?
+    public var inMinutes: Int?
+
+    public init(
+        action: Action,
+        scheduleID: String? = nil,
+        sessionID: String? = nil,
+        text: String? = nil,
+        time: String? = nil,
+        weekdays: [String]? = nil,
+        everyMinutes: Int? = nil,
+        inMinutes: Int? = nil
+    ) {
+        self.action = action
+        self.scheduleID = scheduleID
+        self.sessionID = sessionID
+        self.text = text
+        self.time = time
+        self.weekdays = weekdays
+        self.everyMinutes = everyMinutes
+        self.inMinutes = inMinutes
+    }
 }
 
 /// Additive Host-level capability contract carried by bootstrap.
@@ -1142,6 +1235,9 @@ public struct RemoteBootstrapSnapshot: Codable, Equatable, Sendable {
     /// `hostProtocol`'s `host.mobile.tls` capability this decides whether a
     /// Controller sends Direct `/mobile` requests over pinned HTTPS.
     public let serverVersion: String?
+    /// Additive (capability `schedules.read`, protocol minor 27): this
+    /// workspace's session schedules. nil from older Hosts.
+    public let schedules: [RemoteScheduleSummary]?
 
     public init(
         protocolVersion: Int = RemoteControlProtocol.version,
@@ -1168,7 +1264,8 @@ public struct RemoteBootstrapSnapshot: Codable, Equatable, Sendable {
         hostIsolationTier: String? = nil,
         hostEnvironment: RemoteHostEnvironment? = nil,
         hostWorkspaces: [RemoteWorkspaceSummary]? = nil,
-        serverVersion: String? = nil
+        serverVersion: String? = nil,
+        schedules: [RemoteScheduleSummary]? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.hostProtocol = hostProtocol
@@ -1195,6 +1292,7 @@ public struct RemoteBootstrapSnapshot: Codable, Equatable, Sendable {
         self.hostEnvironment = hostEnvironment
         self.hostWorkspaces = hostWorkspaces
         self.serverVersion = serverVersion
+        self.schedules = schedules
     }
 }
 

@@ -184,6 +184,8 @@ impl ControllerHostRuntime {
             ("POST", "/mobile/workspace-settings") => workspace_settings_response(&request.body),
             ("GET", "/mobile/git-settings") => (200, crate::git_settings::read()),
             ("POST", "/mobile/git-settings") => crate::git_settings::write(&request.body),
+            ("GET", "/mobile/schedules") => crate::schedules::list_response(),
+            ("POST", "/mobile/schedules") => crate::schedules::controller_response(&request.body),
             ("POST", "/mobile/openers") => opener_response(&request.body),
             ("POST", "/mobile/integrations/install") => integration_install_response(&request.body),
             ("POST", "/mobile/resize-desktop") => resize_desktop(request),
@@ -421,6 +423,7 @@ impl DiskCatalog {
                 "projects": wire_projects,
                 "presets": wire_presets,
                 "sessions": sessions,
+                "schedules": crate::schedules::bootstrap_json(),
                 // Additive: the workspace's behavior knobs, so Controllers
                 // can SHOW current values before editing them through
                 // `settings.workspace.set`.

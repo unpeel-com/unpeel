@@ -525,6 +525,16 @@ public struct RemoteMacClient: Sendable {
     /// Tell the Mac this session was opened on the phone, clearing its unread
     /// "blue dot". Transport-independent (the WS stream never hits
     /// `/mobile/output`, so the Mac can't infer it from presence alone).
+    /// Create/pause/resume/send-now/remove a session schedule on the Host
+    /// (capability `schedules.set`).
+    public func updateSchedule(_ request: RemoteScheduleRequest) async throws {
+        _ = try await perform(
+            path: "schedules",
+            method: "POST",
+            body: try encoder.encode(request)
+        )
+    }
+
     public func markRead(sessionID: String) async throws {
         _ = try await perform(
             path: "mark-read",

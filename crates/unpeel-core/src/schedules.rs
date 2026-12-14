@@ -548,6 +548,186 @@ pub fn summary_json(schedule: &Schedule) -> Value {
     })
 }
 
+// MARK: - Host protocol (capabilities `schedules.read` / `schedules.set`)
+//
+// Shared by both Host kinds (`unpeel serve` /mobile and the SSH/disk
+// gateway) so Controllers get identical semantics. Controllers are the user
+// (owner-equivalent pairings), so their schedules are `created_by: "user"`.
+
+/// One schedule in Controller wire form (camelCase, Unix ms).
+pub fn wire_json(schedule: &Schedule) -> Value {
+    serde_json::json!({
+        "id": schedule.id,
+        "sessionID": schedule.session_id,
+        "text": schedule.text,
+        "when": schedule.timing.describe(),
+        "timing": schedule.timing,
+        "enabled": schedule.enabled,
+        "createdBy": schedule.created_by,
+        "nextRunAtUnixMs": schedule.next_run_at_ms,
+        "lastRunAtUnixMs": schedule.last_run_at_ms,
+        "lastResult": schedule.last_result,
+    })
+}
+
+/// The bootstrap `schedules` array. A missing or unreadable file is an
+/// empty list here: bootstrap must never fail over it.
+pub fn bootstrap_json() -> Value {
+    Value::Array(
+        load()
+            .map(|file| file.schedules.iter().map(wire_json).collect())
+            .unwrap_or_default(),
+    )
+}
+
+/// `GET /mobile/schedules`.
+pub fn list_response() -> (u16, Value) {
+    match load() {
+        Ok(file) => (
+            200,
+            serde_json::json!({
+                "schedules": file.schedules.iter().map(wire_json).collect::<Vec<_>>()
+            }),
+        ),
+        Err(error) => (500, serde_json::json!({ "error": error })),
+    }
+}
+
+fn wire_spec(body: &Value) -> TimingSpec {
+    let text = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let minutes = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_u64)
+            .map(|value| value.min(u64::from(u32::MAX)) as u32)
+    };
+    TimingSpec {
+        time: text("time"),
+        weekdays: body
+            .get("weekdays")
+            .and_then(Value::as_array)
+            .map(|days| {
+                days.iter()
+                    .filter_map(|day| match day {
+                        Value::String(text) => Some(text.clone()),
+                        Value::Number(number) => Some(number.to_string()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        every_minutes: minutes("everyMinutes"),
+        at: text("at"),
+        in_minutes: minutes("inMinutes"),
+    }
+}
+
+/// `POST /mobile/schedules`: `{action: create|pause|resume|runNow|remove, …}`.
+/// Everything is validated before the file is touched; the response carries
+/// the full list so a Controller can render without a second read.
+pub fn controller_response(body: &Value) -> (u16, Value) {
+    let bad = |message: &str| (400, serde_json::json!({ "error": message }));
+    let Some(action) = body.get("action").and_then(Value::as_str) else {
+        return bad("missing action");
+    };
+    let now = now_ms();
+    let outcome: Result<Schedule, (u16, String)> = match action {
+        "create" => {
+            let Some(session_id) = body
+                .get("sessionID")
+                .and_then(Value::as_str)
+                .filter(|id| crate::controller_api::valid_session_id(id))
+            else {
+                return bad("missing or invalid sessionID");
+            };
+            let text = match validate_text(body.get("text").and_then(Value::as_str).unwrap_or("")) {
+                Ok(text) => text,
+                Err(error) => return bad(&error),
+            };
+            let timing = match wire_spec(body).resolve(now) {
+                Ok(timing) => timing,
+                Err(error) => return bad(&error),
+            };
+            if !crate::session_host::session_dir(session_id).is_dir() {
+                return (404, serde_json::json!({ "error": "unknown session" }));
+            }
+            edit(|file| {
+                insert(
+                    file,
+                    NewSchedule {
+                        session_id: session_id.to_string(),
+                        text,
+                        timing,
+                        created_by: "user".into(),
+                    },
+                    now,
+                )
+            })
+            .map_err(|error| (409, error))
+        }
+        "pause" | "resume" | "runNow" | "remove" => {
+            let Some(id) = body.get("scheduleID").and_then(Value::as_str) else {
+                return bad("missing scheduleID");
+            };
+            edit(|file| {
+                let index = file
+                    .schedules
+                    .iter()
+                    .position(|schedule| schedule.id == id)
+                    .ok_or_else(|| "unknown schedule".to_string())?;
+                if action == "remove" {
+                    return Ok(file.schedules.remove(index));
+                }
+                let schedule = &mut file.schedules[index];
+                match action {
+                    "pause" => schedule.enabled = false,
+                    "resume" => {
+                        schedule.next_run_at_ms = schedule.timing.next_after(now);
+                        if schedule.next_run_at_ms.is_none() {
+                            return Err("that schedule's time has passed".into());
+                        }
+                        schedule.enabled = true;
+                    }
+                    _ => {
+                        // Due now: the worker delivers it within one check,
+                        // once the Session is idle.
+                        schedule.enabled = true;
+                        schedule.next_run_at_ms = Some(now);
+                    }
+                }
+                Ok(schedule.clone())
+            })
+            .map_err(|error| {
+                if error == "unknown schedule" {
+                    (404, error)
+                } else {
+                    (409, error)
+                }
+            })
+        }
+        _ => return bad("unknown action"),
+    };
+    match outcome {
+        Ok(schedule) => {
+            let (_, list) = list_response();
+            (
+                200,
+                serde_json::json!({
+                    "ok": true,
+                    "schedule": wire_json(&schedule),
+                    "schedules": list.get("schedules").cloned().unwrap_or_default(),
+                }),
+            )
+        }
+        Err((status, error)) => (status, serde_json::json!({ "error": error })),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

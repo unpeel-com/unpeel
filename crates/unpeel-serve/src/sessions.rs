@@ -2104,6 +2104,9 @@ pub fn mobile_snapshot(
             "projects": projects,
             "presets": presets,
             "sessions": sessions,
+            // Additive (capability `schedules.read`): this workspace's
+            // session schedules, the same file the worker runs.
+            "schedules": unpeel_core::schedules::bootstrap_json(),
             // Additive: current behavior knobs so Controllers can show them
             // before editing through `settings.workspace.set`.
             "workspaceSettings": workspace_settings,

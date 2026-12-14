@@ -1867,6 +1867,17 @@ fn handle_with_effects(
             let (status, body) = unpeel_core::git_settings::write(&body_json(request));
             (status, body.to_string())
         }
+        // Capabilities `schedules.read` / `schedules.set`: shared semantics
+        // with the SSH gateway (`unpeel_core::schedules`).
+        ("GET", "/mobile/schedules") => {
+            let (status, body) = unpeel_core::schedules::list_response();
+            (status, body.to_string())
+        }
+        ("POST", "/mobile/schedules") => {
+            let (status, body) =
+                unpeel_core::schedules::controller_response(&body_json(request));
+            (status, body.to_string())
+        }
         ("POST", "/mobile/openers") => {
             let (status, body) = unpeel_core::controller_host::opener_response(&body_json(request));
             (status, body.to_string())

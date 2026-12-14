@@ -1070,6 +1070,71 @@
         "native": 400,
         "tui": 400
       }
+    },
+    {
+      "id": "schedules.missing-action",
+      "method": "POST",
+      "path": "/mobile/schedules",
+      "body": {},
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "schedules.unknown-action",
+      "method": "POST",
+      "path": "/mobile/schedules",
+      "body": {
+        "action": "explode"
+      },
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "schedules.create-invalid-timing",
+      "method": "POST",
+      "path": "/mobile/schedules",
+      "body": {
+        "action": "create",
+        "sessionID": "conformance-session",
+        "text": "hi",
+        "everyMinutes": 1
+      },
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "schedules.create-empty-text",
+      "method": "POST",
+      "path": "/mobile/schedules",
+      "body": {
+        "action": "create",
+        "sessionID": "conformance-session",
+        "text": "  ",
+        "time": "09:00"
+      },
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "schedules.unknown-schedule",
+      "method": "POST",
+      "path": "/mobile/schedules",
+      "body": {
+        "action": "pause",
+        "scheduleID": "sch-conformance-missing"
+      },
+      "expected": {
+        "native": 404,
+        "tui": 404
+      }
     }
   ],
   "additiveBootstrapFields": [
@@ -1096,6 +1161,11 @@
         "id": "<string>"
       },
       "note": "Present only when the Host detects it runs inside a Box (kind box). Additive/optional; no policy in 0.5.0."
+    },
+    {
+      "field": "schedules",
+      "required": false,
+      "note": "Capability schedules.read: [{id, sessionID, text, when, timing, enabled, createdBy, nextRunAtUnixMs, lastRunAtUnixMs, lastResult}]. Absent on Hosts before protocol minor 27."
     }
   ]
 }

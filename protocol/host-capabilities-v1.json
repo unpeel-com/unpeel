@@ -2,13 +2,22 @@
   "schemaVersion": 1,
   "protocol": {
     "major": 1,
-    "minor": 26,
+    "minor": 27,
     "compatibility": {
       "major": "must-match",
       "minor": "additive",
       "unknownCapabilities": "ignore"
     },
     "history": [
+      {
+        "minor": 27,
+        "release": "0.8.0",
+        "summary": "Session schedules: bootstrap carries `schedules` (each bound to one Session; the Host types its text into that Session when due), and `POST /mobile/schedules` creates, pauses, resumes, sends now (`runNow`), or removes one. `GET /mobile/schedules` reads the list.",
+        "capabilities": [
+          "schedules.read",
+          "schedules.set"
+        ]
+      },
       {
         "minor": 26,
         "release": "0.8.0",
@@ -508,6 +517,20 @@
       "id": "session.output.snapshot",
       "method": "GET",
       "path": "/mobile/output?snapshot=1",
+      "native": true,
+      "tui": true
+    },
+    {
+      "id": "schedules.read",
+      "method": "GET",
+      "path": "/mobile/schedules",
+      "native": true,
+      "tui": true
+    },
+    {
+      "id": "schedules.set",
+      "method": "POST",
+      "path": "/mobile/schedules",
       "native": true,
       "tui": true
     }

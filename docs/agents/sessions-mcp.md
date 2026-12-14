@@ -218,8 +218,14 @@ writing OS scheduler jobs (launchd, cron) that ran invisible headless copies.
   `unpeel schedules` (inside a Session it takes the MCP path); the Mac app
   (Local scope) reads the file, shows a clock badge on the bound Session, a
   per-schedule submenu, and Activity ▸ Scheduled, and makes the user's
-  pause/resume/send-now/remove edits under the same lock. No Host protocol
-  capability yet, so remote scope and the phone don't see schedules.
+  pause/resume/send-now/remove edits under the same lock.
+- Host protocol (minor 27): bootstrap `schedules` (`schedules.read`) and
+  `POST /mobile/schedules` (`schedules.set`: create / pause / resume /
+  runNow / remove), shared by both Host kinds through
+  `schedules::controller_response`. Controller-created schedules are
+  `created_by: "user"`. The phone shows a clock on the bound Session and a
+  Schedules section (with Add) in its organize sheet; the Mac's remote scope
+  does not consume it yet.
 
 ## Apps and skills removed
 
