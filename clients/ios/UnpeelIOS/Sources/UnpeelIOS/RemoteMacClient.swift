@@ -623,13 +623,53 @@ public struct RemoteMacClient: Sendable {
         )
     }
 
+    /// Decline the agent's takeover request. Capability
+    /// `browser.takeover.dismiss`.
+    public func dismissBrowserTakeover(sessionID: String, requestID: String? = nil) async throws {
+        var body: [String: Any] = ["sessionID": sessionID]
+        if let requestID { body["requestID"] = requestID }
+        _ = try await perform(
+            path: "browser-takeover-dismiss",
+            method: "POST",
+            body: try JSONSerialization.data(withJSONObject: body)
+        )
+    }
+
+    /// The page's selected text (or the focused field's selection), for the
+    /// lease holder's clipboard. Capability `browser.copy`.
+    public func copyBrowserSelection(sessionID: String, leaseID: String) async throws -> String {
+        struct Reply: Decodable { let text: String }
+        let data = try await perform(
+            path: "browser-live/copy",
+            method: "POST",
+            body: try JSONSerialization.data(withJSONObject: [
+                "sessionID": sessionID, "leaseID": leaseID,
+            ])
+        )
+        return try decoder.decode(Reply.self, from: data).text
+    }
+
     /// Send pointer/keyboard/text input. Accepted only from the lease holder.
     public func sendBrowserInput(
         sessionID: String,
         leaseID: String,
         events: [RemoteBrowserInputEvent]
     ) async throws {
-        _ = try await perform(
+        _ = try await sendBrowserInputReportingFocus(
+            sessionID: sessionID, leaseID: leaseID, events: events
+        )
+    }
+
+    /// Like `sendBrowserInput`; after a click a newer Host reports what has
+    /// focus: `editable`, `frame`, `none`, or `unknown` (nil from older Hosts).
+    @discardableResult
+    public func sendBrowserInputReportingFocus(
+        sessionID: String,
+        leaseID: String,
+        events: [RemoteBrowserInputEvent]
+    ) async throws -> String? {
+        struct Reply: Decodable { let focus: String? }
+        let data = try await perform(
             path: "browser-live/input",
             method: "POST",
             body: try RemoteBrowserLiveWire.inputBody(
@@ -638,6 +678,7 @@ public struct RemoteMacClient: Sendable {
                 events: events
             )
         )
+        return (try? decoder.decode(Reply.self, from: data))?.focus
     }
 
     /// Fetch a single artifact's full bytes, reassembling the offset-addressed
@@ -681,6 +722,29 @@ public struct RemoteMacClient: Sendable {
             }
         }
         return (assembled, contentType)
+    }
+
+    /// Read ONE offset-addressed slice of an artifact (the Host caps each
+    /// slice so it fits a relay frame). The gallery's video/3D download path
+    /// streams these straight to disk instead of assembling the whole file
+    /// in memory the way `browserArtifactData` does.
+    public func browserArtifactChunk(
+        sessionID: String,
+        kind: String,
+        name: String,
+        offset: UInt64
+    ) async throws -> RemoteBrowserArtifactChunk {
+        let data = try await perform(
+            path: "artifact",
+            query: [
+                "session_id": sessionID,
+                "kind": kind,
+                "name": name,
+                "offset": "\(offset)",
+            ],
+            timeout: 20
+        )
+        return try decoder.decode(RemoteBrowserArtifactChunk.self, from: data)
     }
 
     public func createSession(_ requestBody: RemoteCreateSessionRequest) async throws -> RemoteCreateSessionResponse {

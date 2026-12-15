@@ -43,6 +43,10 @@ pub const RESUMABLE_UPLOAD_INCOMPLETE_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 /// large file into the Host process.
 pub const LOCAL_GALLERY_IMAGE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
+/// The largest video a session may add to its gallery. Copied as a stream,
+/// never read into memory whole.
+pub const LOCAL_GALLERY_VIDEO_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedSessionImage {
     pub path: PathBuf,
@@ -153,40 +157,84 @@ pub fn publish_local_image(
     session_id: &str,
     source: &Path,
 ) -> Result<PublishedSessionImage, String> {
+    publish_local_media(session_id, source, None)
+}
+
+/// Add a local image or video to the session's gallery. With `replace`
+/// (the name of an item this session added before, as `add_to_gallery`
+/// returned it) the new file takes that item's place under the same name,
+/// so Controllers update it instead of showing a second copy.
+pub fn publish_local_media(
+    session_id: &str,
+    source: &Path,
+    replace: Option<&str>,
+) -> Result<PublishedSessionImage, String> {
     #[cfg(unix)]
     {
-        publish_local_image_at(&app_paths::app_sessions_root(), session_id, source)
+        publish_local_media_at(&app_paths::app_sessions_root(), session_id, source, replace)
     }
     #[cfg(not(unix))]
     {
-        let _ = (session_id, source);
-        Err("adding local images to the gallery is unsupported on this platform".into())
+        let _ = (session_id, source, replace);
+        Err("adding local files to the gallery is unsupported on this platform".into())
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 fn publish_local_image_at(
     sessions_root: &Path,
     session_id: &str,
     source: &Path,
+) -> Result<PublishedSessionImage, String> {
+    publish_local_media_at(sessions_root, session_id, source, None)
+}
+
+/// The gallery content type for a file extension (images and videos).
+fn gallery_content_type(extension: &str) -> Option<&'static str> {
+    Some(match extension {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "usdz" => "model/vnd.usdz+zip",
+        "obj" => "model/obj",
+        "stl" => "model/stl",
+        "ply" => "model/ply",
+        "md" | "markdown" => "text/markdown",
+        "txt" | "log" => "text/plain",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        _ => return None,
+    })
+}
+
+#[cfg(unix)]
+fn publish_local_media_at(
+    sessions_root: &Path,
+    session_id: &str,
+    source: &Path,
+    replace: Option<&str>,
 ) -> Result<PublishedSessionImage, String> {
     use std::io::Read;
 
     if !safe_segment(session_id) {
         return Err("invalid session id".into());
     }
+    const SUPPORTED: &str =
+        "PNG, JPEG, GIF, WebP, MP4, MOV, USDZ, OBJ, STL, PLY, Markdown, text, CSV, JSON, or PDF";
     let extension = source
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
-        .ok_or_else(|| "image path must end in .png, .jpg, .jpeg, .gif, or .webp".to_string())?;
-    let content_type = match extension.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => return Err("gallery images must be PNG, JPEG, GIF, or WebP".into()),
-    };
+        .ok_or_else(|| format!("gallery files must be {SUPPORTED}"))?;
+    let content_type = gallery_content_type(&extension)
+        .ok_or_else(|| format!("gallery files must be {SUPPORTED}"))?;
+    if !content_type.starts_with("image/") {
+        return publish_local_video_at(sessions_root, session_id, source, content_type, replace);
+    }
 
     let file = std::fs::File::open(source)
         .map_err(|error| format!("failed to open image {}: {error}", source.display()))?;
@@ -234,18 +282,7 @@ fn publish_local_image_at(
     let uploads = secure_fs::open_or_create_dir_at(&artifacts, "uploads")
         .map_err(|error| format!("failed to open gallery uploads: {error}"))?;
 
-    let source_stem = source
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .map(gallery_name_stem)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "image".into());
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let name = format!(
-        "{source_stem}-{}.{}",
-        &id[..12],
-        normalized_image_extension(content_type)
-    );
+    let name = gallery_target_name(&uploads, source, content_type, replace)?;
     secure_fs::atomic_write_regular_at(&uploads, name.as_bytes(), &bytes)
         .map_err(|error| format!("failed to publish gallery image: {error}"))?;
 
@@ -268,7 +305,193 @@ fn normalized_image_extension(content_type: &str) -> &'static str {
         "image/jpeg" => "jpg",
         "image/gif" => "gif",
         "image/webp" => "webp",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "model/vnd.usdz+zip" => "usdz",
+        "model/obj" => "obj",
+        "model/stl" => "stl",
+        "model/ply" => "ply",
+        "text/markdown" => "md",
+        "text/plain" => "txt",
+        "text/csv" => "csv",
+        "application/json" => "json",
+        "application/pdf" => "pdf",
         _ => "bin",
+    }
+}
+
+/// The gallery name a new file gets: a fresh `<stem>-<id>.<ext>`, or with
+/// `replace` the existing item's own name (same kind of file, added to this
+/// session's gallery before).
+#[cfg(unix)]
+fn gallery_target_name(
+    uploads: &std::fs::File,
+    source: &Path,
+    content_type: &str,
+    replace: Option<&str>,
+) -> Result<String, String> {
+    let extension = normalized_image_extension(content_type);
+    if let Some(existing) = replace.map(str::trim).filter(|name| !name.is_empty()) {
+        // Accept the bare name or the path add_to_gallery returned.
+        let existing = Path::new(existing)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if !safe_segment(existing) || existing.starts_with('.') {
+            return Err("replace must name an item in this session's gallery".into());
+        }
+        match secure_fs::metadata_at(uploads, existing.as_bytes()) {
+            Ok(metadata) if metadata.regular_file => {}
+            _ => {
+                return Err(format!(
+                    "nothing named {existing} in this session's gallery to replace \
+(only items added with add_to_gallery can be replaced)"
+                ))
+            }
+        }
+        let existing_type = gallery_content_type(
+            &Path::new(existing)
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+        );
+        if existing_type.map(normalized_image_extension) != Some(extension) {
+            return Err(format!(
+                "{existing} is a different kind of file; replace it with a .{} file, \
+or add the new file without replace",
+                existing_type.map(normalized_image_extension).unwrap_or("?")
+            ));
+        }
+        return Ok(existing.to_owned());
+    }
+    let fallback = match content_type.split('/').next() {
+        Some("video") => "video",
+        Some("model") => "model",
+        Some("image") => "image",
+        _ => "document",
+    };
+    let source_stem = source
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .map(gallery_name_stem)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| fallback.into());
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    Ok(format!("{source_stem}-{}.{extension}", &id[..12]))
+}
+
+/// A video or 3D model: checked by its header, then copied as a stream.
+#[cfg(unix)]
+fn publish_local_video_at(
+    sessions_root: &Path,
+    session_id: &str,
+    source: &Path,
+    content_type: &'static str,
+    replace: Option<&str>,
+) -> Result<PublishedSessionImage, String> {
+    use std::io::{Read, Seek};
+
+    let mut file = std::fs::File::open(source)
+        .map_err(|error| format!("failed to open {}: {error}", source.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("failed to inspect {}: {error}", source.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("path is not a regular file: {}", source.display()));
+    }
+    let size = metadata.len();
+    if size == 0 {
+        return Err("gallery file is empty".into());
+    }
+    if size > LOCAL_GALLERY_VIDEO_MAX_BYTES {
+        return Err(format!(
+            "gallery file is too large (maximum {} MiB)",
+            LOCAL_GALLERY_VIDEO_MAX_BYTES / (1024 * 1024)
+        ));
+    }
+    let mut header = Vec::with_capacity(512);
+    (&mut file)
+        .take(512)
+        .read_to_end(&mut header)
+        .map_err(|error| format!("failed to read {}: {error}", source.display()))?;
+    if !media_signature_matches(content_type, &header) {
+        return Err(format!(
+            "file contents do not match the {content_type} extension"
+        ));
+    }
+    file.rewind()
+        .map_err(|error| format!("failed to read {}: {error}", source.display()))?;
+
+    let sessions = secure_fs::open_configured_root(sessions_root)
+        .map_err(|_| "session not found".to_string())?;
+    let session = secure_fs::open_dir_at(&sessions, session_id)
+        .map_err(|_| "session not found".to_string())?;
+    verify_session_manifest(&session, session_id).map_err(|error| error.message)?;
+    let artifacts = secure_fs::open_or_create_dir_at(&session, "artifacts")
+        .map_err(|error| format!("failed to open gallery: {error}"))?;
+    let uploads = secure_fs::open_or_create_dir_at(&artifacts, "uploads")
+        .map_err(|error| format!("failed to open gallery uploads: {error}"))?;
+    let name = gallery_target_name(&uploads, source, content_type, replace)?;
+    // Never more than was measured, even if the file grows meanwhile.
+    let mut bounded = file.take(LOCAL_GALLERY_VIDEO_MAX_BYTES);
+    secure_fs::atomic_copy_regular_at(&uploads, name.as_bytes(), &mut bounded)
+        .map_err(|error| format!("failed to publish gallery file: {error}"))?;
+    let published_size = secure_fs::metadata_at(&uploads, name.as_bytes())
+        .map(|metadata| metadata.size)
+        .unwrap_or(size);
+    Ok(PublishedSessionImage {
+        path: sessions_root
+            .join(session_id)
+            .join("artifacts")
+            .join("uploads")
+            .join(&name),
+        name,
+        content_type,
+        size: published_size,
+    })
+}
+
+/// Whether a file's first bytes match its gallery type. Videos are ISO base
+/// media files (a `ftyp` box first, or an old QuickTime top-level atom);
+/// USDZ is a zip; PLY starts `ply`; STL is ASCII `solid` or binary (80-byte
+/// header, then a triangle count); OBJ is plain text.
+fn media_signature_matches(content_type: &str, header: &[u8]) -> bool {
+    match content_type {
+        "video/mp4" | "video/quicktime" => {
+            header.len() >= 8
+                && matches!(
+                    &header[4..8],
+                    b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip"
+                )
+        }
+        "model/vnd.usdz+zip" => header.starts_with(b"PK\x03\x04"),
+        "model/ply" => header.starts_with(b"ply"),
+        "application/pdf" => header.starts_with(b"%PDF-"),
+        "text/markdown" | "text/plain" | "text/csv" | "application/json" => {
+            !header.contains(&0)
+                && std::str::from_utf8(header)
+                    .or_else(|error| std::str::from_utf8(&header[..error.valid_up_to()]))
+                    .is_ok_and(|text| !text.is_empty() || header.is_empty())
+        }
+        "model/stl" => header.starts_with(b"solid") || header.len() >= 84,
+        "model/obj" => {
+            !header.is_empty()
+                && !header.contains(&0)
+                && std::str::from_utf8(header)
+                    // The 512-byte sample may end mid-character.
+                    .or_else(|error| std::str::from_utf8(&header[..error.valid_up_to()]))
+                    .is_ok_and(|text| {
+                        text.lines().map(str::trim).any(|line| {
+                            line.starts_with("v ")
+                                || line.starts_with("o ")
+                                || line.starts_with("g ")
+                                || line.starts_with('#')
+                                || line.starts_with("mtllib")
+                        })
+                    })
+        }
+        _ => false,
     }
 }
 
@@ -1334,8 +1557,16 @@ pub fn artifact_content_type(name: &str) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("mov") => "video/quicktime",
+        Some("usdz") => "model/vnd.usdz+zip",
+        Some("obj") => "model/obj",
+        Some("stl") => "model/stl",
+        Some("ply") => "model/ply",
         Some("pdf") => "application/pdf",
         Some("txt" | "log") => "text/plain; charset=utf-8",
+        Some("md" | "markdown") => "text/markdown; charset=utf-8",
+        Some("csv") => "text/csv; charset=utf-8",
         Some("json") => "application/json",
         _ => "application/octet-stream",
     }
@@ -2031,6 +2262,24 @@ pub(crate) mod secure_fs {
     }
 
     pub fn atomic_write_regular_at(dir: &File, name: &[u8], bytes: &[u8]) -> io::Result<()> {
+        atomic_write_with(dir, name, |temp| temp.write_all(bytes))
+    }
+
+    /// [`atomic_write_regular_at`] from a reader, so a large file (a gallery
+    /// video) never sits in memory whole.
+    pub fn atomic_copy_regular_at(
+        dir: &File,
+        name: &[u8],
+        source: &mut dyn Read,
+    ) -> io::Result<()> {
+        atomic_write_with(dir, name, |temp| io::copy(source, temp).map(|_| ()))
+    }
+
+    fn atomic_write_with(
+        dir: &File,
+        name: &[u8],
+        fill: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> io::Result<()> {
         match metadata_at(dir, name) {
             Ok(metadata) if !metadata.regular_file => {
                 return Err(io::Error::new(
@@ -2058,7 +2307,7 @@ pub(crate) mod secure_fs {
         }
         let mut temp = unsafe { File::from_raw_fd(descriptor) };
         let write_result = (|| {
-            temp.write_all(bytes)?;
+            fill(&mut temp)?;
             temp.sync_all()?;
             Ok::<(), io::Error>(())
         })();
@@ -2258,6 +2507,98 @@ mod tests {
         let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
         bytes.extend_from_slice(b"unpeel resumable image payload");
         bytes
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn videos_and_models_publish_and_an_item_can_be_replaced_in_place() {
+        let root = temp_root("local-media");
+        let session_id = "session-local-media";
+        let _session = create_test_session(&root, session_id);
+
+        let mut mp4 = vec![0, 0, 0, 0x18];
+        mp4.extend_from_slice(b"ftypisom\0\0\x02\0isomiso2mp41");
+        mp4.extend_from_slice(&[7u8; 4096]);
+        let video = root.join("demo run.mp4");
+        std::fs::write(&video, &mp4).unwrap();
+        let published = publish_local_media_at(&root, session_id, &video, None).unwrap();
+        assert_eq!(published.content_type, "video/mp4");
+        assert!(published.name.starts_with("demo-run-") && published.name.ends_with(".mp4"));
+        assert_eq!(std::fs::read(&published.path).unwrap(), mp4);
+
+        // Replace keeps the name and swaps the bytes.
+        let mut newer = mp4.clone();
+        newer.extend_from_slice(b"second take");
+        std::fs::write(&video, &newer).unwrap();
+        let replaced =
+            publish_local_media_at(&root, session_id, &video, Some(&published.name)).unwrap();
+        assert_eq!(replaced.name, published.name);
+        assert_eq!(std::fs::read(&replaced.path).unwrap(), newer);
+        // The full path add_to_gallery returned works too.
+        let by_path = publish_local_media_at(
+            &root,
+            session_id,
+            &video,
+            Some(published.path.to_str().unwrap()),
+        )
+        .unwrap();
+        assert_eq!(by_path.name, published.name);
+
+        // Replace never crosses file types, names, or directories.
+        let png = root.join("still.png");
+        std::fs::write(&png, png_bytes()).unwrap();
+        assert!(
+            publish_local_media_at(&root, session_id, &png, Some(&published.name))
+                .unwrap_err()
+                .contains("different kind of file")
+        );
+        assert!(
+            publish_local_media_at(&root, session_id, &video, Some("missing.mp4"))
+                .unwrap_err()
+                .contains("nothing named")
+        );
+        assert!(publish_local_media_at(&root, session_id, &video, Some("../x.mp4")).is_err());
+
+        // 3D models: checked by their headers.
+        let obj = root.join("cube.obj");
+        std::fs::write(&obj, "# cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let model = publish_local_media_at(&root, session_id, &obj, None).unwrap();
+        assert_eq!(model.content_type, "model/obj");
+        let usdz = root.join("scene.usdz");
+        std::fs::write(&usdz, b"PK\x03\x04usdz payload").unwrap();
+        assert_eq!(
+            publish_local_media_at(&root, session_id, &usdz, None)
+                .unwrap()
+                .content_type,
+            "model/vnd.usdz+zip"
+        );
+
+        // Documents: Markdown (UTF-8 text) and PDF.
+        let report = root.join("Findings report.md");
+        std::fs::write(&report, "# Findings\n\n- one — two\n").unwrap();
+        let doc = publish_local_media_at(&root, session_id, &report, None).unwrap();
+        assert_eq!(doc.content_type, "text/markdown");
+        assert!(doc.name.starts_with("Findings-report-") && doc.name.ends_with(".md"));
+        let pdf = root.join("brief.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7\n%rest").unwrap();
+        assert_eq!(
+            publish_local_media_at(&root, session_id, &pdf, None)
+                .unwrap()
+                .content_type,
+            "application/pdf"
+        );
+        let binary_md = root.join("binary.md");
+        std::fs::write(&binary_md, [b'#', 0, 0xff]).unwrap();
+        assert!(publish_local_media_at(&root, session_id, &binary_md, None).is_err());
+
+        // A file whose contents do not match its extension is refused.
+        let fake = root.join("fake.mp4");
+        std::fs::write(&fake, b"not a video at all").unwrap();
+        assert!(publish_local_media_at(&root, session_id, &fake, None).is_err());
+        let fake_obj = root.join("fake.obj");
+        std::fs::write(&fake_obj, [0u8, 1, 2, 3]).unwrap();
+        assert!(publish_local_media_at(&root, session_id, &fake_obj, None).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[cfg(unix)]

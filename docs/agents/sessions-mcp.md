@@ -96,7 +96,15 @@ Advertised ownership (old mixed `sessions` spellings remain decode-only):
   target.
 - `workspace`: `list_presets`, `create_worktree`, `list_worktrees`.
   Worktree creation remains opt-in and never launches a Session.
-- `artifacts`: `add_to_gallery` for a caller-owned image artifact.
+- `artifacts`: `add_to_gallery` for a caller-owned gallery item: an image
+  (PNG/JPEG/GIF/WebP, 32 MiB), a video (MP4/M4V/MOV), or a 3D model
+  (USDZ/OBJ/STL/PLY), or a document (Markdown, text, CSV, JSON, PDF), the
+  non-images up to 512 MiB and copied as a stream after a header check
+  (`session_artifacts::publish_local_media`). The apps call this panel
+  **Artifacts** (it was "Gallery"); the action keeps its `add_to_gallery`
+  name for compatibility. `replace=<name>`
+  swaps an item the session added before in place (same name, same file type,
+  atomic rename), so Controllers update it instead of listing a second copy.
 
 Session creation and closing remain user-only. Stale start/delegate/close tool
 calls are refused. Legacy mixed action names and per-tool names continue to
@@ -297,6 +305,26 @@ completely, so piped batch callers keep exact sequential behavior. Process
 proof: `crates/unpeel-host/tests/mcp_cancel_process.rs`.
 MRTR/input-required should be added only for actual MCP-client elicitation,
 not as a replacement for Unpeel's Host/Controller approval UI.
+
+**Tasks and progress (0.8.1).** A long call can run as an MCP task
+(`mcp_tasks.rs` state, `mcp_tasks_wire.rs` wire). 2025-11-25 clients see the
+`tasks` capability in `initialize` and `execution.taskSupport: "optional"` on
+the `browser` tool; a `tools/call` with `params.task` is answered at once with
+`{task}` and runs on its own thread (outside the ordered worker queue: a task is
+asynchronous by request), with `tasks/get`, `tasks/result` (blocks until
+terminal, `_meta["io.modelcontextprotocol/related-task"]`), `tasks/list`,
+and `tasks/cancel`. 2026-07-28 clients get the
+`io.modelcontextprotocol/tasks` extension in `server/discover`; the server
+answers `resultType: "task"` only to a request that declares the extension and
+only for `browser` `request_takeover` (the one call that waits on a person),
+and serves `tasks/get` (terminal states inline `result`/`error`) and
+`tasks/cancel`; without the extension those methods answer `-32021`.
+Cancelling a task flips the same `mcp_cancel` token, so `request_takeover`
+withdraws its request. Tasks live in memory for the server process (TTL 30
+min). A tool reports state through `mcp_progress::report`: a task's
+`statusMessage`, and `notifications/progress` on the request's
+`_meta.progressToken` for plain calls and 2025 tasks (2026 tasks carry no
+progress, per the extension).
 
 References: `https://blog.cloudflare.com/mcp-v2/` and the official
 `https://modelcontextprotocol.io/specification/2026-07-28/server/discover` /

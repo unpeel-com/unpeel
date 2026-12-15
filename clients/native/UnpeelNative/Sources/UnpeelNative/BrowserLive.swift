@@ -135,6 +135,22 @@ final class BrowserLiveModel: ObservableObject {
 
     var isControlling: Bool { mode == .controlling }
 
+    /// Decline the agent's open request; the Host tells the agent.
+    func dismissRequest() async {
+        guard let ask,
+              let body = try? JSONSerialization.data(withJSONObject: [
+                  "sessionID": sessionID, "requestID": ask.requestID,
+              ])
+        else { return }
+        self.ask = nil
+        _ = try? await perform(
+            "browserTakeoverDismiss",
+            RemoteControlProtocol.browserTakeoverDismissCapability,
+            [:],
+            body
+        )
+    }
+
     func start() {
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in

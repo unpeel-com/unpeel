@@ -74,6 +74,10 @@ struct BrowserPeekCard: View {
                 store.browserPeekSessionID = nil
                 store.openBrowserLive(sessionID)
             },
+            onDismiss: store.canDismissBrowserRequests && askReason != nil ? {
+                withAnimation(.easeOut(duration: 0.12)) { store.browserPeekSessionID = nil }
+                store.dismissBrowserTakeoverRequest(sessionID)
+            } : nil,
             onClose: {
                 withAnimation(.easeOut(duration: 0.12)) { store.browserPeekSessionID = nil }
             }
@@ -88,6 +92,8 @@ private struct BrowserPeekView: View {
     let canTakeOver: Bool
     let onTakeOver: () -> Void
     let onOpen: () -> Void
+    /// Decline the agent's request (only while it is asking).
+    let onDismiss: (() -> Void)?
     let onClose: () -> Void
     @StateObject private var model: BrowserLiveModel
 
@@ -98,12 +104,14 @@ private struct BrowserPeekView: View {
         runtime: RemoteHostRuntime,
         onTakeOver: @escaping () -> Void,
         onOpen: @escaping () -> Void,
+        onDismiss: (() -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
         self.askReason = askReason
         self.canTakeOver = canTakeOver
         self.onTakeOver = onTakeOver
         self.onOpen = onOpen
+        self.onDismiss = onDismiss
         self.onClose = onClose
         // Watch-only and compact: the thumbnail never takes control.
         _model = StateObject(wrappedValue: BrowserLiveModel(
@@ -151,6 +159,11 @@ private struct BrowserPeekView: View {
             }
             thumbnail
             HStack(spacing: 8) {
+                if let onDismiss {
+                    Button("Dismiss", action: onDismiss)
+                        .focusable(false)
+                        .help("Tell the agent you won't take over")
+                }
                 Spacer(minLength: 0)
                 Button("Open browser", action: onOpen)
                     .focusable(false)

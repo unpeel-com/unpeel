@@ -2194,6 +2194,13 @@ final class RemoteGhosttyTerminalPane: NSView {
         return true
     }
 
+    /// Paste one Host-side path as an attachable reference, exactly like a
+    /// remote drop that finished uploading. Used by Artifacts' "Add to
+    /// prompt" after it uploads a marked-up image to the Host.
+    func insertAttachablePath(_ path: String) {
+        pasteDropReferences([path])
+    }
+
     /// Same paste-don't-type rule as the local surface: Ghostty wraps the
     /// bracketed-paste markers per the app's mode and the HOST_MANAGED
     /// surface routes the bytes through the input relay to the Host.

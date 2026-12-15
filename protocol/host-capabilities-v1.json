@@ -2,13 +2,22 @@
   "schemaVersion": 1,
   "protocol": {
     "major": 1,
-    "minor": 28,
+    "minor": 29,
     "compatibility": {
       "major": "must-match",
       "minor": "additive",
       "unknownCapabilities": "ignore"
     },
     "history": [
+      {
+        "minor": 29,
+        "release": "0.8.1",
+        "summary": "Session summaries carry additive `browserBusy` (true for a few seconds after each agent browser action) so Controllers can show the agent browsing. Browser Live copy: `POST /mobile/browser-live/copy` ({sessionID, leaseID}) returns `{text}`, the page's selected text or the focused field's selection (never a password field's, at most 64 KiB characters), to the control lease holder only. An input reply that carried a click adds `focus` (`editable`, `frame`, `none`, or `unknown`): what has keyboard focus afterwards, so a phone can raise its keyboard for text fields only. `POST /mobile/browser-takeover-dismiss` ({sessionID, requestID?}) declines the agent's open takeover request (any paired Controller): its waiting `browser_request_takeover` returns at once with \"declined\", and the Session stops showing as blocked. Frame `width`/`height` are the page's real CSS viewport even after the browser window was resized (the Host measures it when the engine's metadata disagrees with the frame's pixels).",
+        "capabilities": [
+          "browser.copy",
+          "browser.takeover.dismiss"
+        ]
+      },
       {
         "minor": 27,
         "release": "0.8.0",
@@ -554,6 +563,20 @@
       "id": "browser.takeover",
       "method": "POST",
       "path": "/mobile/browser-takeover",
+      "native": true,
+      "tui": true
+    },
+    {
+      "id": "browser.takeover.dismiss",
+      "method": "POST",
+      "path": "/mobile/browser-takeover-dismiss",
+      "native": true,
+      "tui": true
+    },
+    {
+      "id": "browser.copy",
+      "method": "POST",
+      "path": "/mobile/browser-live/copy",
       "native": true,
       "tui": true
     }

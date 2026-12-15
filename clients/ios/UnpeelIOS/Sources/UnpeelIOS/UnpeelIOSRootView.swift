@@ -78,6 +78,9 @@ public struct UnpeelIOSRootView: View {
                         sessionID: session.id,
                         sessionTitle: session.title,
                         canTakeOver: store.supportsBrowserTakeover,
+                        canCopy: store.supportsBrowserCopy,
+                        canDismiss: store.supportsBrowserTakeoverDismiss,
+                        takesOverOnOpen: store.browserLiveTakesOverOnOpen,
                         // Opened for an agent's takeover request: mask typing.
                         startsWithHiddenTyping: store.selectedBrowserTakeoverReason != nil,
                         onClose: { store.topBarSheet = nil }

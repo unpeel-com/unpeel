@@ -10,6 +10,11 @@ import UniformTypeIdentifiers
 public extension RemoteControlProtocol {
     static let browserLiveReadCapability = "browser.live.read"
     static let browserTakeoverCapability = "browser.takeover"
+    /// `POST /mobile/browser-live/copy` (minor 29): the selected text.
+    static let browserCopyCapability = "browser.copy"
+    /// `POST /mobile/browser-takeover-dismiss` (minor 29): decline the
+    /// agent's takeover request.
+    static let browserTakeoverDismissCapability = "browser.takeover.dismiss"
 }
 
 /// The Session's control lease, when a person holds one.

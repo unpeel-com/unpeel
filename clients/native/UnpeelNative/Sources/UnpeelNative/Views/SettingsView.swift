@@ -696,7 +696,7 @@ private struct HostAccessSettingsPanel: View {
                                 RemoteWorkspaceSettingsPatch(browserDefaultAccess: value)
                             }
                             Toggle(
-                                "Browser screenshots go to gallery",
+                                "Browser screenshots go to Artifacts",
                                 isOn: boolBinding(
                                     key: "screenshots",
                                     settings.mcpAutoAddBrowserScreenshots
@@ -2517,11 +2517,11 @@ struct AppearanceSettingsPanel: View {
                         .controlSize(.small)
                     } label: {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("Session gallery")
+                            Text("Session Artifacts")
                                 .font(.system(size: 13))
                                 .foregroundStyle(Theme.foreground)
-                            Text("Photo chip in the terminal title bar with the "
-                                + "session's captures, plus Take Screenshot (⇧⌘S) "
+                            Text("Artifacts button in the terminal title bar with the "
+                                + "session's captures, videos, 3D models, and documents, plus Take Screenshot (⇧⌘S) "
                                 + "to shoot into the session and attach it to the "
                                 + "prompt. Turn off if you use your own screenshot "
                                 + "tools.")
@@ -2811,6 +2811,23 @@ struct RemoteSettingsPanel: View {
     @State private var remoteHostSharePresented = false
     @State private var scopedDevices: [ScopedPairedDevice] = []
 
+    /// The Host's `keep_awake` setting: no idle sleep while it has work.
+    private var keepAwakeSection: some View {
+        Section {
+            Toggle(isOn: Binding(
+                get: { store.keepAwake },
+                set: { store.setKeepAwake($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Keep this Mac awake while needed")
+                    Text("While an agent works, a phone or another Mac is connected, or a browser takeover is open, the Mac does not go to sleep on its own. The display can still turn off; closing the lid still sleeps it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Form {
@@ -2831,6 +2848,7 @@ struct RemoteSettingsPanel: View {
                     testflightSection
                 } else {
                     controlsThisMacSection
+                    keepAwakeSection
                     testflightSection
                     // Unpeel Link: the enrollment list (which replaced the
                     // old global relay toggle — the uplink runs whenever ≥1

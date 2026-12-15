@@ -1487,6 +1487,21 @@ impl RemoteSessionBackend {
                 "/mobile/files/read",
                 &["path", "offset"],
             ),
+            // A session's Artifacts: list, offset-addressed slices (the Host
+            // caps each so it fits a relay frame), and delete.
+            "listArtifacts" => ("GET", "artifact.list", "/mobile/artifacts", &["session_id"]),
+            "readArtifact" => (
+                "GET",
+                "artifact.read",
+                "/mobile/artifact",
+                &["session_id", "kind", "name", "offset"],
+            ),
+            "deleteArtifact" => (
+                "POST",
+                "artifact.delete",
+                "/mobile/artifact-delete",
+                &["session_id", "kind", "name"],
+            ),
             _ => {
                 return Err(effect_failure(
                     OPERATION,
@@ -1505,6 +1520,21 @@ impl RemoteSessionBackend {
                 .map_err(|error| {
                     effect_failure(OPERATION, RemoteEffectFailureKind::NotApplied, error)
                 })
+        } else if operation == "deleteArtifact" {
+            // The delete route reads its parameters from the query.
+            let turn = self.inner.begin_effect();
+            self.inner
+                .perform_effect_exchange(
+                    &turn,
+                    OPERATION,
+                    capability,
+                    path,
+                    &query,
+                    "application/json",
+                    b"{}".to_vec(),
+                    DEFAULT_EFFECT_TIMEOUT,
+                )
+                .map(|exchange| exchange.body)
         } else {
             let turn = self.inner.begin_effect();
             let body: HashMap<_, _> = query.into_iter().collect();
@@ -1564,6 +1594,10 @@ impl RemoteSessionBackend {
             "browserTakeover" => self.browser_live_effect("/mobile/browser-takeover", bytes),
             "browserTakeoverEnd" => self.browser_live_effect("/mobile/browser-takeover-end", bytes),
             "browserLiveInput" => self.browser_live_effect("/mobile/browser-live/input", bytes),
+            "browserTakeoverDismiss" => {
+                self.browser_live_effect("/mobile/browser-takeover-dismiss", bytes)
+            }
+            "browserLiveCopy" => self.browser_live_effect("/mobile/browser-live/copy", bytes),
             _ => return None,
         };
         Some(result)

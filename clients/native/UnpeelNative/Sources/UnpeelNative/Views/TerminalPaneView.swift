@@ -1581,10 +1581,23 @@ struct TerminalPaneContainer: View {
     /// live together in the pane header, including for plain shell sessions.
     @ViewBuilder
     private func paneCornerControls(for entry: SessionEntry) -> some View {
-        if isAgentTerminal(entry), isOwnLocalScope && store.showSessionGallery {
-            SessionGalleryButton(sessionID: entry.id, cache: cache, ghost: true)
+        if isAgentTerminal(entry), store.showSessionGallery {
+            if isOwnLocalScope {
+                SessionGalleryButton(sessionID: entry.id, cache: cache, ghost: true)
+                    .padding(.top, 4)
+                    .padding(.trailing, 6)
+            } else if RemoteArtifactSource.isSupported(by: store.remoteHostRuntime) {
+                // Another Host (or local workspace worker) that advertises
+                // artifact list + read: same button, fed over the protocol.
+                SessionGalleryButton(
+                    sessionID: entry.id,
+                    cache: cache,
+                    ghost: true,
+                    remoteRuntime: store.remoteHostRuntime
+                )
                 .padding(.top, 4)
                 .padding(.trailing, 6)
+            }
         }
     }
 

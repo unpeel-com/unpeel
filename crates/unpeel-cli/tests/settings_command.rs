@@ -162,6 +162,7 @@ fn settings_and_preset_verbs_use_locked_unknown_preserving_state() {
         ("computer_access", "off"),
         ("mcp_worktree_access", "true"),
         ("mcp_auto_add_browser_screenshots", "false"),
+        ("keep_awake", "false"),
         ("sidebar_stopped_limit", "10"),
         ("theme", "light"),
     ] {
@@ -177,6 +178,7 @@ fn settings_and_preset_verbs_use_locked_unknown_preserving_state() {
     assert!(state.get("computer_access").is_none());
     assert_eq!(state["mcp_worktree_access"], true);
     assert_eq!(state["mcp_auto_add_browser_screenshots"], false);
+    assert_eq!(state["keep_awake"], false);
     assert_eq!(state["sidebar_stopped_limit"], 10);
     for (key, value) in [
         // Retired with the auto-stop sweep: no longer a scriptable key.

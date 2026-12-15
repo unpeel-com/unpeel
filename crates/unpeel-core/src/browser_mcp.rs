@@ -1805,6 +1805,8 @@ fn browser_artifacts_dir(session_id: &str) -> PathBuf {
 /// cleaned combined output.
 fn exec_engine(args: &[String], timeout_ms: u64) -> Result<String, String> {
     let session_id = caller_session_id()?;
+    // Controllers show the agent as browsing for a moment after each action.
+    crate::browser_live::note_agent_browsing(&session_id);
     let binary = resolve_engine_binary()?;
     exec_engine_with(&binary, &session_id, args, timeout_ms)
 }
@@ -2374,6 +2376,10 @@ first (browser_open), then request a takeover."
                 .into(),
         );
     }
+    // Only a takeover that starts after this request answers it: a lease
+    // left over from before (say, an app that was quit while in control)
+    // must not read as "took over and returned".
+    let requested_at = crate::browser_live::now_unix_ms().saturating_sub(1_000);
     let request_id = crate::browser_live::write_takeover_request(&session_id, &reason)
         .map_err(|error| format!("Could not record the takeover request: {error}"))?;
     let notified = crate::mcp_host::app_request_with_timeout(
@@ -2386,14 +2392,25 @@ first (browser_open), then request a takeover."
         "request-takeover session={session_id} wait={wait_secs}s notified={notified}"
     ));
 
+    crate::mcp_progress::report("Waiting for a person to take over the browser");
     let deadline = Instant::now() + Duration::from_secs(wait_secs);
     let mut taken = false;
     let outcome = loop {
-        let held = crate::browser_live::takeover_blocks_agent(&session_id);
+        if crate::mcp_cancel::cancellation_requested() {
+            // The client cancelled the call (or its task): withdraw the
+            // request so no one is asked any more.
+            break "cancelled";
+        }
+        let held = crate::browser_live::takeover_held_since(&session_id, requested_at);
         if held {
+            if !taken {
+                crate::mcp_progress::report("A person has taken control of the browser");
+            }
             taken = true;
         } else if taken {
             break "returned";
+        } else if !crate::browser_live::takeover_request_still_open(&session_id, &request_id) {
+            break "declined";
         }
         if Instant::now() >= deadline {
             break if taken { "held" } else { "unanswered" };
@@ -2401,9 +2418,17 @@ first (browser_open), then request a takeover."
         std::thread::sleep(Duration::from_millis(500));
     };
     crate::browser_live::clear_takeover_request(&session_id, &request_id);
+    if outcome == "cancelled" {
+        return Err(
+            "Request cancelled by the MCP client; the takeover request was withdrawn.".into(),
+        );
+    }
     Ok(match outcome {
         "returned" => "A person took over and has returned control. The page may have changed \
 (they may have signed in or navigated): take a fresh snapshot before acting."
+            .to_string(),
+        "declined" => "The person declined to take over. Continue without it, or explain in \
+the conversation what you need from them."
             .to_string(),
         "held" => format!(
             "A person has taken over and still has control after {wait_secs}s. Your browser \
@@ -2523,31 +2548,31 @@ capture browser_screenshot at each meaningful step instead."
             ) {
                 (Ok(Some(_)), _, true) => {
                     "screenshots save under artifact_dir/screenshots and appear \
-in the Session gallery; downloads are owned by the remote browser service."
+in the session's Artifacts; downloads are owned by the remote browser service."
                         .into()
                 }
                 (Ok(Some(_)), _, false) => {
                     "screenshots save under artifact_dir/captures and stay out \
-of the Session gallery unless screenshot is called with gallery=true or Sessions add_to_gallery \
+of the session's Artifacts unless screenshot is called with gallery=true or Sessions add_to_gallery \
 publishes the file; downloads are owned by the remote browser service."
                         .into()
                 }
                 (Ok(None), Some(scope), true) => format!(
-                    "screenshots save under artifact_dir/screenshots and appear in the Session \
-gallery; project downloads save under {}.",
+                    "screenshots save under artifact_dir/screenshots and appear in the session's \
+Artifacts; project downloads save under {}.",
                     scope.downloads_dir().display()
                 ),
                 (Ok(None), Some(scope), false) => format!(
-                    "screenshots save under artifact_dir/captures and stay out of the Session \
-gallery unless screenshot is called with gallery=true or Sessions add_to_gallery publishes the \
+                    "screenshots save under artifact_dir/captures and stay out of the session's \
+Artifacts unless screenshot is called with gallery=true or Sessions add_to_gallery publishes the \
 file; project downloads save under {}.",
                     scope.downloads_dir().display()
                 ),
                 (_, _, true) => "screenshots save under artifact_dir/screenshots and appear in \
-the Session gallery; downloads save under artifact_dir/downloads."
+the session's Artifacts; downloads save under artifact_dir/downloads."
                     .into(),
                 (_, _, false) => "screenshots save under artifact_dir/captures and stay out of \
-the Session gallery unless screenshot is called with gallery=true or Sessions add_to_gallery \
+the session's Artifacts unless screenshot is called with gallery=true or Sessions add_to_gallery \
 publishes the file; downloads save under artifact_dir/downloads."
                     .into(),
             },
@@ -2744,7 +2769,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "full": { "type": "boolean", "description": "Full page instead of viewport (default false)" },
                     "annotate": { "type": "boolean", "description": "Numbered labels for interactive elements (default false)" },
-                    "gallery": { "type": "boolean", "description": "Add to the Session gallery; omit to use the Agent access setting" },
+                    "gallery": { "type": "boolean", "description": "Add to the session's Artifacts; omit to use the Agent access setting" },
                 },
                 "additionalProperties": false,
             },

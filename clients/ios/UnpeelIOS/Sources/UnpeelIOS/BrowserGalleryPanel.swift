@@ -78,6 +78,12 @@ struct BrowserGalleryPanel: View {
     @State private var pickerItem: PhotosPickerItem?
     @State private var uploading = false
     @State private var uploadError: String?
+    /// Video first frames / model renders, keyed by cache file name (so a
+    /// `replace` never shows the previous version's thumbnail).
+    @State private var mediaThumbnails: [String: UIImage] = [:]
+    /// Bumped when a viewer closes so tiles re-check the cache for media
+    /// that just finished downloading.
+    @State private var mediaCacheGeneration = 0
 
     private enum LoadState: Equatable {
         case loading
@@ -102,7 +108,26 @@ struct BrowserGalleryPanel: View {
             Task { await uploadPicked(item) }
         }
         .task(id: sessionID) { await reload() }
-        .sheet(item: $selected) { artifact in
+        .sheet(item: $selected, onDismiss: { mediaCacheGeneration += 1 }) { artifact in
+            let kind = GalleryMediaKind(artifact)
+            if kind.isStreamedMedia {
+                GalleryMediaDetailView(
+                    client: client,
+                    sessionID: sessionID,
+                    artifact: artifact,
+                    kind: kind,
+                    onApply: { data, contentType in
+                        // A marked-up 3D snapshot: same path as an image.
+                        guard let payload = attachmentPayload(data, contentType: contentType) else {
+                            uploadError = "Couldn't prepare this image for upload."
+                            return
+                        }
+                        selected = nil
+                        onApply(payload.data, payload.contentType)
+                    }
+                )
+                .environment(\.colorScheme, .dark)
+            } else {
             BrowserArtifactDetailView(
                 client: client,
                 sessionID: sessionID,
@@ -118,13 +143,14 @@ struct BrowserGalleryPanel: View {
                 }
             )
             .environment(\.colorScheme, .dark)
+            }
         }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Session gallery")
+                Text("Artifacts")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -132,7 +158,7 @@ struct BrowserGalleryPanel: View {
                     ProgressView().tint(.white.opacity(0.7)).controlSize(.small)
                 }
             }
-            Text("Screenshots the agent's browser and device capture, plus images you add or mark up.")
+            Text("Screenshots, videos, 3D models, and documents the agent publishes, plus images you add or mark up.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.white.opacity(0.5))
                 .fixedSize(horizontal: false, vertical: true)
@@ -166,10 +192,13 @@ struct BrowserGalleryPanel: View {
                 ForEach(artifacts, id: \.self) { artifact in
                     BrowserArtifactThumbnail(
                         artifact: artifact,
-                        image: images[key(artifact)]
+                        image: images[key(artifact)] ?? mediaThumbnails[mediaKey(artifact)]
                     )
                     .onTapGesture { selected = artifact }
                     .task(id: key(artifact)) { await loadThumbnail(artifact) }
+                    .task(id: "\(mediaKey(artifact))#\(mediaCacheGeneration)") {
+                        await loadMediaThumbnail(artifact)
+                    }
                     .contextMenu {
                         if isImage(artifact) {
                             Button {
@@ -204,7 +233,7 @@ struct BrowserGalleryPanel: View {
             VStack(spacing: 5) {
                 Image(systemName: "plus")
                     .font(.system(size: 22, weight: .semibold))
-                Text("Add image")
+                Text("Add photo")
                     .font(.system(size: 11, weight: .medium))
             }
             .foregroundStyle(.white.opacity(0.7))
@@ -291,9 +320,24 @@ struct BrowserGalleryPanel: View {
     }
 
     private func isImage(_ artifact: RemoteBrowserArtifact) -> Bool {
-        ["png", "jpg", "jpeg", "gif", "webp"].contains(
-            (artifact.name as NSString).pathExtension.lowercased()
-        )
+        GalleryMediaKind(artifact) == .image
+    }
+
+    private func mediaKey(_ artifact: RemoteBrowserArtifact) -> String {
+        GalleryMediaCache.fileName(sessionID: sessionID, artifact: artifact)
+    }
+
+    /// Videos/models are never downloaded just for a tile; once the viewer
+    /// has cached the file, show its first frame / a render instead of the
+    /// placeholder.
+    private func loadMediaThumbnail(_ artifact: RemoteBrowserArtifact) async {
+        let kind = GalleryMediaKind(artifact)
+        let cacheKey = mediaKey(artifact)
+        guard kind.isStreamedMedia, mediaThumbnails[cacheKey] == nil,
+              let url = GalleryMediaCache.cachedFile(sessionID: sessionID, artifact: artifact),
+              let image = await GalleryMediaThumbnailer.thumbnail(for: url, kind: kind)
+        else { return }
+        mediaThumbnails[cacheKey] = image
     }
 
     private func reload() async {
@@ -373,11 +417,89 @@ private struct BrowserArtifactThumbnail: View {
 
     @ViewBuilder
     private var content: some View {
+        switch kind {
+        case .video:
+            mediaTile(systemImage: "play.fill", badge: nil)
+        case .model:
+            mediaTile(systemImage: "cube", badge: "3D")
+        case .document(let type):
+            documentTile(type)
+        case .image, .other:
+            plainContent
+        }
+    }
+
+    /// Document tile: a type glyph and the file name (documents have no
+    /// cheap visual preview worth a download).
+    private func documentTile(_ type: GalleryDocumentType) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: type.systemImage)
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(.white.opacity(0.75))
+            Text(artifact.name)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.7))
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 6)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(type.accessibilityName), \(artifact.name)")
+    }
+
+    /// Video/model tile: the real first frame / render once the file is
+    /// cached, a neutral glyph otherwise; always the size, and a play glyph
+    /// or "3D" badge so it reads as media, not a screenshot.
+    private func mediaTile(systemImage: String, badge: String?) -> some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            }
+            Image(systemName: systemImage)
+                .font(.system(size: image == nil ? 22 : 16, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(width: 40, height: 40)
+                .background(.black.opacity(image == nil ? 0 : 0.45), in: Circle())
+            VStack {
+                HStack {
+                    if let badge {
+                        Text(badge)
+                            .font(.system(size: 9.5, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(.black.opacity(0.55), in: Capsule())
+                    }
+                    Spacer()
+                }
+                Spacer()
+                HStack {
+                    Spacer()
+                    Text(GalleryMediaFormat.bytes(artifact.size))
+                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.55), in: Capsule())
+                }
+            }
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(6)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            "\(kind == .video ? "Video" : "3D model"), \(artifact.name), \(GalleryMediaFormat.bytes(artifact.size))"
+        )
+    }
+
+    @ViewBuilder
+    private var plainContent: some View {
         if let image {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
-        } else if isImage {
+        } else if kind == .image {
             ProgressView()
                 .tint(.white.opacity(0.6))
         } else {
@@ -391,21 +513,36 @@ private struct BrowserArtifactThumbnail: View {
         }
     }
 
-    private var isImage: Bool {
-        ["png", "jpg", "jpeg", "gif", "webp"].contains(
-            (artifact.name as NSString).pathExtension.lowercased()
-        )
-    }
+    private var kind: GalleryMediaKind { GalleryMediaKind(artifact) }
 }
 
 /// Full-size view of one artifact with a share/save affordance. Reuses the
-/// thumbnail bytes when the grid already fetched them.
-private struct BrowserArtifactDetailView: View {
+/// thumbnail bytes when the grid already fetched them. With `snapshot` set it
+/// marks up that in-memory image instead of fetching (the 3D viewer's
+/// "Mark up" of the current pose); `artifact` then only names shared files.
+struct BrowserArtifactDetailView: View {
     let client: RemoteMacClient
     let sessionID: String
     let artifact: RemoteBrowserArtifact
     let preloaded: UIImage?
+    let snapshot: UIImage?
     let onApply: (Data, String) -> Void
+
+    init(
+        client: RemoteMacClient,
+        sessionID: String,
+        artifact: RemoteBrowserArtifact,
+        preloaded: UIImage?,
+        snapshot: UIImage? = nil,
+        onApply: @escaping (Data, String) -> Void
+    ) {
+        self.client = client
+        self.sessionID = sessionID
+        self.artifact = artifact
+        self.preloaded = preloaded
+        self.snapshot = snapshot
+        self.onApply = onApply
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var image: UIImage?
@@ -417,11 +554,7 @@ private struct BrowserArtifactDetailView: View {
     @StateObject private var arrowMarkup = ArrowMarkup()
     @State private var arrowMode = false
 
-    private var isImage: Bool {
-        ["png", "jpg", "jpeg", "gif", "webp"].contains(
-            (artifact.name as NSString).pathExtension.lowercased()
-        )
-    }
+    private var isImage: Bool { GalleryMediaKind(artifact) == .image }
 
     var body: some View {
         ZStack {
@@ -617,6 +750,14 @@ private struct BrowserArtifactDetailView: View {
     }
 
     private func load() async {
+        if let snapshot {
+            image = snapshot
+            rawData = snapshot.pngData()
+            contentType = "image/png"
+            shareURL = try? Self.writeTemp(rawData, name: artifact.name)
+            if rawData == nil { failed = true }
+            return
+        }
         // Fetch the real bytes even when a thumbnail is preloaded, so
         // "Add to message" attaches the original screenshot (right format,
         // full resolution) rather than a re-encode.

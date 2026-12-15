@@ -409,6 +409,9 @@ struct AppStateFile: Decodable {
     /// `mcp_auto_add_browser_screenshots` (state.rs) — whether Browser MCP
     /// screenshots go straight into the Session gallery. Absent ⇒ true.
     let mcpAutoAddBrowserScreenshots: Bool
+    /// `keep_awake` (state.rs) — the Host keeps this Mac from idle-sleeping
+    /// while it has work. Absent ⇒ true.
+    var keepAwake = true
     /// `native_preset_overlay_migrated` — set by the one-time fold of the
     /// UserDefaults preset overlay into this file. Once true, the `presets`
     /// array (its order included) is the single preset truth for every UI
@@ -456,6 +459,7 @@ struct AppStateFile: Decodable {
         case browserApprovals = "browser_approvals"
         case mcpWorktreeAccess = "mcp_worktree_access"
         case mcpAutoAddBrowserScreenshots = "mcp_auto_add_browser_screenshots"
+        case keepAwake = "keep_awake"
         case nativePresetOverlayMigrated = "native_preset_overlay_migrated"
         case sessionSortModes = "session_sort_modes"
         case sidebarStoppedLimit = "sidebar_stopped_limit"
@@ -529,6 +533,9 @@ struct AppStateFile: Decodable {
         )) ?? nil) ?? false
         mcpAutoAddBrowserScreenshots = ((try? container.decodeIfPresent(
             Bool.self, forKey: .mcpAutoAddBrowserScreenshots
+        )) ?? nil) ?? true
+        keepAwake = ((try? container.decodeIfPresent(
+            Bool.self, forKey: .keepAwake
         )) ?? nil) ?? true
         nativePresetOverlayMigrated = ((try? container.decodeIfPresent(
             Bool.self, forKey: .nativePresetOverlayMigrated

@@ -247,6 +247,17 @@ pub fn run_stdio_with_domains(domains: McpDomainMask) -> Result<(), String> {
             cancel_inflight_request(&message, &tokens);
             continue;
         }
+        if has_id && crate::mcp_tasks_wire::is_tasks_method(method) {
+            crate::mcp_tasks_wire::answer_tasks_method(message, Arc::new(write_stdio_value));
+            continue;
+        }
+        if method == Some("tools/call")
+            && has_id
+            && crate::mcp_tasks_wire::task_mode(&message).is_some()
+        {
+            crate::mcp_tasks_wire::start_task(message, domains, Arc::new(write_stdio_value));
+            continue;
+        }
         if method == Some("tools/call") && has_id {
             let key = request_token_key(&message["id"]);
             let token = crate::mcp_cancel::CancelToken::default();
@@ -303,6 +314,12 @@ fn tool_call_worker(
             None
         } else {
             let _guard = crate::mcp_cancel::install(call.token.clone());
+            let _progress = crate::mcp_tasks_wire::progress_token(&call.message).map(|token| {
+                crate::mcp_progress::install(crate::mcp_tasks_wire::progress_notifier(
+                    token,
+                    Arc::new(write_stdio_value),
+                ))
+            });
             handle_message_with_domains(&call.message, domains)
         };
         tokens.lock().unwrap().remove(&call.key);
@@ -351,6 +368,13 @@ fn request_token_key(id: &Value) -> String {
     serde_json::to_string(id).unwrap_or_default()
 }
 
+/// [`write_stdio_response`] for callers that can only log a failure.
+fn write_stdio_value(message: &Value) {
+    if let Err(error) = write_stdio_response(message) {
+        trace(&error);
+    }
+}
+
 fn write_stdio_response(response: &Value) -> Result<(), String> {
     let body = serde_json::to_string(response)
         .map_err(|e| format!("Failed to encode MCP response: {e}"))?;
@@ -369,7 +393,10 @@ fn handle_message(message: &Value) -> Option<Value> {
     handle_message_with_domains(message, McpDomainMask::ALL)
 }
 
-fn handle_message_with_domains(message: &Value, domains: McpDomainMask) -> Option<Value> {
+pub(crate) fn handle_message_with_domains(
+    message: &Value,
+    domains: McpDomainMask,
+) -> Option<Value> {
     let method = message.get("method").and_then(Value::as_str)?;
     let id = match message.get("id") {
         Some(id) if !id.is_null() => id.clone(),
@@ -509,7 +536,10 @@ fn discover_result() -> Value {
     let initialized = initialize_result(&Value::Null);
     json!({
         "supportedVersions": [MODERN_PROTOCOL_VERSION],
-        "capabilities": { "tools": {} },
+        "capabilities": {
+            "tools": {},
+            "extensions": { (crate::mcp_tasks::TASKS_EXTENSION): {} },
+        },
         "_meta": server_info_meta(SERVER_NAME),
         "instructions": initialized["instructions"],
         "ttlMs": 0,
@@ -524,7 +554,16 @@ fn initialize_result(params: &Value) -> Value {
         .unwrap_or(PROTOCOL_VERSION_FALLBACK);
     json!({
         "protocolVersion": protocol_version,
-        "capabilities": { "tools": {} },
+        "capabilities": {
+            "tools": {},
+            // 2025-11-25 tasks: a long call (request_takeover) can run as a
+            // task the client polls instead of one blocking request.
+            "tasks": {
+                "list": {},
+                "cancel": {},
+                "requests": { "tools": { "call": {} } },
+            },
+        },
         "serverInfo": {
             "name": SERVER_NAME,
             "version": env!("CARGO_PKG_VERSION"),
@@ -549,7 +588,8 @@ fn initialize_result(params: &Value) -> Value {
     next to me are relative to your own pane: call sessions current to resolve its direct \
     neighbors, then use sessions read_screen on the returned Session id. Use \
     sessions report for a structured terminal message. 'workspace' owns presets and \
-    worktrees; 'artifacts' publishes review artifacts such as gallery images. \
+    worktrees; 'artifacts' publishes review artifacts (images, videos, 3D models, documents) to the session's \
+    Artifacts panel. \
     'browser' (when present) operates a real browser isolated to this session (own profile and \
     window, closed with the session). Core loop: open a URL, snapshot for element refs like \
     @e1, act by ref (click/fill), re-snapshot after navigation or DOM changes — refs go stale. \
@@ -1593,13 +1633,15 @@ fn artifacts_tool_definition() -> Value {
     json!({
         "name": ARTIFACTS_TOOL,
         "description": "Publish artifacts owned by the calling session. Today, \
-    'add_to_gallery' copies a local image into its durable gallery. \
+    'add_to_gallery' copies a local image, video, 3D model, or document into the session's Artifacts \
+    (pass replace to update an item it added before). \
     {\"action\":\"help\"} returns full docs.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": { "type": "string", "enum": artifacts_action_names(), "description": "What to do; see help" },
-                "path": { "type": "string", "description": "add_to_gallery: PNG/JPEG/GIF/WebP path" },
+                "path": { "type": "string", "description": "add_to_gallery: PNG/JPEG/GIF/WebP image, MP4/MOV video, USDZ/OBJ/STL/PLY model, or Markdown/text/CSV/JSON/PDF document path" },
+                "replace": { "type": "string", "description": "add_to_gallery: name of an item this session added before; the new file takes its place" },
                 "help_for": { "type": "string", "description": "help: docs for one action" }
             },
             "required": ["action"],
@@ -1611,6 +1653,9 @@ fn artifacts_tool_definition() -> Value {
 fn browser_tool_definition() -> Value {
     json!({
         "name": BROWSER_TOOL,
+        // request_takeover can wait many minutes for a person: clients that
+        // support tasks may run any browser call as one.
+        "execution": { "taskSupport": "optional" },
         "description": "Operate a real browser isolated to this session. Core loop: action \
     'open' a URL, 'snapshot' for element refs like @e1, act by ref ('click'/'fill'), then \
     re-snapshot after navigation — refs go stale. 'screenshot' saves into this session's \
@@ -2052,13 +2097,17 @@ pub(crate) fn legacy_sessions_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "add_to_gallery",
-            "description": "Copy a local PNG, JPEG, GIF, or WebP image into this session's \
-        gallery and return its durable gallery path. Relative paths resolve from the session's \
-        working directory. Publishes only to the calling session (maximum 32 MiB).",
+            "description": "Copy a local file into this session's Artifacts (the review panel \
+        people see in the apps) and return its durable name and path: a PNG, JPEG, GIF, or WebP image (maximum 32 MiB), an \
+        MP4 or MOV video, a USDZ, OBJ, STL, or PLY 3D model (a Blender scene can be exported \
+        to USDZ or OBJ first), or a Markdown, text, CSV, JSON, or PDF document (maximum 512 MiB). Pass replace with the name of an item \
+        this session added before to update it in place (same file type). Relative paths \
+        resolve from the session's working directory. Publishes only to the calling session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Local image path (absolute or relative to the session working directory)" },
+                    "path": { "type": "string", "description": "Local image, video, or 3D model path (absolute or relative to the session working directory)" },
+                    "replace": { "type": "string", "description": "Name of an item this session added before; the new file takes its place" },
                 },
                 "required": ["path"],
                 "additionalProperties": false,
@@ -2469,7 +2518,7 @@ fn tool_get_current_session(_args: &Value) -> Result<String, String> {
 
 fn tool_add_to_gallery(args: &Value) -> Result<String, String> {
     let caller = caller_manifest().ok_or_else(|| {
-        "The calling session is unknown, so its gallery cannot be resolved.".to_string()
+        "The calling session is unknown, so its Artifacts cannot be resolved.".to_string()
     })?;
     let raw_path = required_str(args, "path")?.trim();
     let source = std::path::PathBuf::from(raw_path);
@@ -2478,9 +2527,16 @@ fn tool_add_to_gallery(args: &Value) -> Result<String, String> {
     } else {
         std::path::Path::new(&caller.cwd).join(source)
     };
-    let published = crate::session_artifacts::publish_local_image(&caller.session.id, &source)?;
+    let replace = args.get("replace").and_then(Value::as_str);
+    let published =
+        crate::session_artifacts::publish_local_media(&caller.session.id, &source, replace)?;
     Ok(format!(
-        "Added {} to this session's gallery ({} bytes, {}): {}",
+        "{} {} in this session's Artifacts ({} bytes, {}): {}",
+        if replace.is_some() {
+            "Replaced"
+        } else {
+            "Added"
+        },
         published.name,
         published.size,
         published.content_type,

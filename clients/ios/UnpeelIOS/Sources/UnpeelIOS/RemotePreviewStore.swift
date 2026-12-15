@@ -20,8 +20,8 @@ public final class RemotePreviewStore {
         return session.browserTakeoverReason
     }
 
-    /// Pop the live browser sheet when the open Session's agent asks for a
-    /// person (`browser_request_takeover`). Never over another sheet.
+    /// Show the top-right request card when the open Session's agent asks
+    /// for a person (`browser_request_takeover`), like the Mac's card.
     private func presentBrowserForNewTakeoverAsk() {
         for session in snapshot.sessions where session.browserTakeoverReason == nil {
             browserShownAsks[session.id] = nil
@@ -30,12 +30,43 @@ public final class RemotePreviewStore {
               let reason = selectedBrowserTakeoverReason,
               browserShownAsks[session.id] != reason
         else { return }
-        guard topBarSheet == nil || topBarSheet == .browserLive else { return }
         browserShownAsks[session.id] = reason
-        // Like the manual Live browser button: the terminal keyboard must
-        // not stay up under the sheet (or keep typing into the terminal).
+        browserAskCardSessionID = session.id
+    }
+
+    /// The Session whose request card is showing (closed by its ✕, Take
+    /// over, Dismiss, or the request ending).
+    public var browserAskCardSessionID: String?
+    /// The open terminal's grid does not fit the phone (the ••• menu then
+    /// offers "Fit terminal to screen"), mirrored from its renderer.
+    public var selectedTerminalNeedsFit = false
+    /// Bumped by the ••• menu; the open terminal fits itself on change.
+    public var fitTerminalRequest = 0
+
+    /// Open the live browser and take control straight away.
+    public var browserLiveTakesOverOnOpen = false
+
+    public func openBrowserLiveFromAsk(takeOver: Bool) {
+        browserAskCardSessionID = nil
         dismissTerminalKeyboard()
+        browserLiveTakesOverOnOpen = takeOver
         topBarSheet = .browserLive
+    }
+
+    /// The Host lets a person decline the agent's request.
+    public var supportsBrowserTakeoverDismiss: Bool {
+        guard let hostProtocol = snapshot.hostProtocol else { return false }
+        return hostProtocol.isCompatible()
+            && hostProtocol.supports(RemoteControlProtocol.browserTakeoverDismissCapability)
+    }
+
+    /// Decline the open Session's request: the agent is told at once.
+    public func dismissBrowserTakeoverRequest(sessionID: String) {
+        browserAskCardSessionID = nil
+        let client = client
+        Task {
+            try? await client.dismissBrowserTakeover(sessionID: sessionID)
+        }
     }
 
     /// Whether the connected Mac has the **Git worktrees** feature enabled
@@ -131,6 +162,13 @@ public final class RemotePreviewStore {
         guard let hostProtocol = snapshot.hostProtocol else { return false }
         return hostProtocol.isCompatible()
             && hostProtocol.supports(RemoteControlProtocol.browserTakeoverCapability)
+    }
+
+    /// Browser Live: the Host returns the page's selected text.
+    public var supportsBrowserCopy: Bool {
+        guard let hostProtocol = snapshot.hostProtocol else { return false }
+        return hostProtocol.isCompatible()
+            && hostProtocol.supports(RemoteControlProtocol.browserCopyCapability)
     }
 
     /// Whether this Host can launch sessions through the shared Controller

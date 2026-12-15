@@ -1881,6 +1881,10 @@ pub fn mobile_snapshot(
                 // Same field shape as the native Host's summary.
                 if unpeel_core::browser_live::browser_open(&row.id) {
                     obj.insert("browserOpen".into(), true.into());
+                    // The agent is acting in it right now (additive).
+                    if unpeel_core::browser_live::agent_browsing(&row.id) {
+                        obj.insert("browserBusy".into(), true.into());
+                    }
                     if let Some(reason) =
                         unpeel_core::browser_live::takeover_request_reason(&row.id)
                     {

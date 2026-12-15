@@ -928,6 +928,12 @@ pub struct AppState {
     /// typed screenshot request always asks for gallery publication).
     #[serde(default = "default_true")]
     pub mcp_auto_add_browser_screenshots: bool,
+    /// Keep this machine from idle-sleeping while the Host has work: an
+    /// agent working or blocked on the user, a Controller watching, or a
+    /// browser takeover open (`unpeel-serve` `keep_awake.rs`). On by
+    /// default; the display may still sleep and a closed lid still sleeps.
+    #[serde(default = "default_true")]
+    pub keep_awake: bool,
     /// The app-wide Computer MCP access mode. Defaults to [`ComputerAccess::Ask`]
     /// (per-session approval); Off in Settings ▸ Computer is the master disable.
     #[serde(default)]
@@ -1035,6 +1041,7 @@ impl Default for AppState {
             browser_approvals: Vec::new(),
             mcp_worktree_access: false,
             mcp_auto_add_browser_screenshots: true,
+            keep_awake: true,
             computer_default_access: ComputerAccess::default(),
             computer_approvals: Vec::new(),
             computer_settings: ComputerSettings::default(),

@@ -17,6 +17,10 @@ struct BrowserLiveView: View {
     let sessionID: String
     let sessionTitle: String
     let canTakeOver: Bool
+    let canCopy: Bool
+    let canDismiss: Bool
+    let takesOverOnOpen: Bool
+    @State private var tookOverOnOpen = false
     let onClose: () -> Void
 
     init(
@@ -24,6 +28,9 @@ struct BrowserLiveView: View {
         sessionID: String,
         sessionTitle: String,
         canTakeOver: Bool,
+        canCopy: Bool = false,
+        canDismiss: Bool = false,
+        takesOverOnOpen: Bool = false,
         startsWithHiddenTyping: Bool = false,
         onClose: @escaping () -> Void
     ) {
@@ -31,6 +38,9 @@ struct BrowserLiveView: View {
         self.sessionID = sessionID
         self.sessionTitle = sessionTitle
         self.canTakeOver = canTakeOver
+        self.canCopy = canCopy
+        self.canDismiss = canDismiss
+        self.takesOverOnOpen = takesOverOnOpen
         self.onClose = onClose
         _hideTyped = State(initialValue: startsWithHiddenTyping)
     }
@@ -41,7 +51,9 @@ struct BrowserLiveView: View {
     @State private var lease: RemoteBrowserTakeoverLease?
     @State private var heldElsewhere = false
     @State private var ask: RemoteBrowserTakeoverAsk?
-    @State private var typed = ""
+    /// Input waiting to go out; one request in flight keeps keys in order.
+    @State private var inputQueue: [RemoteBrowserInputEvent] = []
+    @State private var inputInFlight = false
     /// Typed text is masked (SecureField) — on by default when the sheet
     /// opened for an agent's takeover request, which is usually a sign-in.
     @State private var hideTyped: Bool
@@ -52,7 +64,23 @@ struct BrowserLiveView: View {
     @State private var pendingScroll: CGFloat = 0
     @State private var scrollInFlight = false
     @State private var lastDragY: CGFloat?
-    @FocusState private var typingFocused: Bool
+    /// Pinch zoom of the stage (view space; the page is untouched).
+    @State private var stageZoom = BrowserStageZoom()
+    @State private var zoomAtGestureStart = BrowserStageZoom()
+    @State private var pinching = false
+    @State private var panning = false
+    /// The stage's size without the keyboard: the keyboard covers the stage
+    /// instead of shrinking (and refitting) it, so zoom and pan hold still.
+    @State private var fullStage: CGSize = .zero
+    /// Where the last tap landed (stage points), lifted above the keyboard.
+    @State private var lastTapPoint: CGPoint?
+    /// Long-press drag selects text with the real mouse.
+    @State private var selecting = false
+    @State private var lastSelectPoint: CGPoint?
+    @State private var copying = false
+    @State private var copyNote: String?
+    /// The phone keyboard types straight into the page.
+    @State private var typingFocused = false
 
     enum Status: Equatable {
         case connecting
@@ -74,19 +102,46 @@ struct BrowserLiveView: View {
                 Color.black
                 if let image {
                     GeometryReader { proxy in
+                        let visible = proxy.size
+                        let stage = stageSize(visible: visible)
                         Image(uiImage: image)
                             .resizable()
-                            .interpolation(.medium)
+                            .interpolation(stageZoom.scale > 1.01 ? .high : .medium)
                             .aspectRatio(contentMode: .fit)
-                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .frame(width: stage.width, height: stage.height)
+                            .scaleEffect(stageZoom.scale)
+                            .offset(stageZoom.pan)
+                            .frame(width: stage.width, height: stage.height)
+                            .frame(width: visible.width, height: visible.height, alignment: .top)
+                            .clipped()
                             .contentShape(Rectangle())
-                            .gesture(controlGestures(in: proxy.size), including: inControl ? .all : .none)
+                            .gesture(stageGestures(stage: stage, visibleHeight: visible.height))
                             .overlay(alignment: .center) {
                                 if inControl {
                                     RoundedRectangle(cornerRadius: 2)
                                         .stroke(Color.orange, lineWidth: 2)
                                         .allowsHitTesting(false)
                                 }
+                            }
+                            .overlay(alignment: .bottomTrailing) {
+                                if stageZoom.scale > 1.01 {
+                                    Button {
+                                        withAnimation(.snappy) {
+                                            stageZoom = BrowserStageZoom()
+                                                .clamped(in: stage, visibleHeight: visible.height)
+                                        }
+                                    } label: {
+                                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .frame(width: 36, height: 36)
+                                            .background(.ultraThinMaterial, in: Circle())
+                                    }
+                                    .accessibilityLabel("Fit page")
+                                    .padding(10)
+                                }
+                            }
+                            .onChange(of: visible, initial: true) { _, size in
+                                stageResized(to: size)
                             }
                     }
                 } else {
@@ -181,14 +236,29 @@ struct BrowserLiveView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
-            if canTakeOver {
-                Button("Take over") {
-                    Task { await toggleControl() }
+            VStack(spacing: 6) {
+                if canTakeOver {
+                    Button("Take over") {
+                        Task { await toggleControl() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .disabled(changingControl || status != .live)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
-                .disabled(changingControl || status != .live)
+                if canDismiss {
+                    Button("Dismiss") {
+                        let requestID = ask.requestID
+                        self.ask = nil
+                        Task {
+                            try? await client.dismissBrowserTakeover(
+                                sessionID: sessionID, requestID: requestID
+                            )
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
+            .controlSize(.small)
         }
         .padding(12)
         .background(Color.orange.opacity(0.12))
@@ -201,7 +271,7 @@ struct BrowserLiveView: View {
         case .closed: return "Browser closed"
         case let .failed(message): return message
         case .live:
-            if inControl { return RemoteBrowserLiveCopy.inControlShort }
+            if inControl { return "You're in control" }
             if heldElsewhere { return "Another device has control" }
             return "Watching live"
         }
@@ -231,58 +301,98 @@ struct BrowserLiveView: View {
         .padding()
     }
 
+    /// A round, icon-only toolbar button (all the same size).
+    private func toolbarButton(
+        _ systemImage: String,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 22, height: 22)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
+        .accessibilityLabel(label)
+    }
+
     @ViewBuilder
     private var controls: some View {
         VStack(spacing: 8) {
             if inControl {
                 HStack(spacing: 8) {
-                    Group {
-                        if hideTyped {
-                            SecureField("Type into the page", text: $typed)
-                        } else {
-                            TextField("Type into the page", text: $typed)
+                    // Invisible: owns the keyboard while it is up.
+                    BrowserKeyCatcher(
+                        active: $typingFocused,
+                        private: hideTyped,
+                        onText: { send([.text($0)]) },
+                        onKey: { send(RemoteBrowserInputEvent.press($0)) }
+                    )
+                    .frame(width: 1, height: 1)
+                    .accessibilityHidden(true)
+                    toolbarButton(
+                        typingFocused ? "keyboard.chevron.compact.down" : "keyboard",
+                        label: typingFocused ? "Hide keyboard" : "Show keyboard"
+                    ) {
+                        typingFocused.toggle()
+                    }
+                    toolbarButton("arrow.right.to.line", label: "Tab") {
+                        send(RemoteBrowserInputEvent.press("Tab"))
+                    }
+                    if canCopy {
+                        toolbarButton("doc.on.doc", label: "Copy selection") {
+                            Task { await copySelection() }
+                        }
+                        .disabled(copying)
+                    }
+                    PasteButton(payloadType: String.self) { strings in
+                        let text = strings.joined()
+                        Task { @MainActor in
+                            send(stride(from: 0, to: text.count, by: 1_024).map { offset in
+                                let start = text.index(text.startIndex, offsetBy: offset)
+                                let end = text.index(start, offsetBy: min(1_024, text.count - offset))
+                                return RemoteBrowserInputEvent.text(String(text[start..<end]))
+                            })
                         }
                     }
-                    .textFieldStyle(.roundedBorder)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($typingFocused)
-                    .submitLabel(.go)
-                    .onSubmit { sendTyped(thenEnter: true) }
+                    .labelStyle(.iconOnly)
+                    .buttonBorderShape(.circle)
+                    .tint(Color(uiColor: .systemGray))
+                    Spacer(minLength: 0)
                     Button {
-                        let wasFocused = typingFocused
-                        hideTyped.toggle()
-                        if wasFocused { typingFocused = true }
+                        Task { await toggleControl() }
                     } label: {
-                        Image(systemName: hideTyped ? "eye" : "eye.slash")
-                            .font(.title3)
+                        Text("Return")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 6)
                     }
-                    .accessibilityLabel(hideTyped ? "Show typed text" : "Hide typed text")
-                    Button { sendTyped(thenEnter: false) } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.title2)
-                    }
-                    .disabled(typed.isEmpty)
-                    .accessibilityLabel("Type text")
-                    Button { send(RemoteBrowserInputEvent.press("Backspace")) } label: {
-                        Image(systemName: "delete.left").font(.title3)
-                    }
-                    .accessibilityLabel("Backspace")
-                    Button { send(RemoteBrowserInputEvent.press("Enter")) } label: {
-                        Image(systemName: "return").font(.title3)
-                    }
-                    .accessibilityLabel("Enter")
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .disabled(changingControl)
+                    .accessibilityLabel("Return control to the agent")
                 }
+                .controlSize(.regular)
+            }
+            if let copyNote {
+                Text(copyNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .task(id: copyNote) {
+                        try? await Task.sleep(for: .seconds(3))
+                        self.copyNote = nil
+                    }
             }
             if let inputError {
                 Text(inputError)
                     .font(.caption)
                     .foregroundStyle(.red)
             }
-            if canTakeOver {
+            if canTakeOver, !inControl {
                 Button {
                     Task { await toggleControl() }
                 } label: {
-                    Text(inControl ? "Return control" : "Take over")
+                    Text("Take over")
                         .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
@@ -296,29 +406,150 @@ struct BrowserLiveView: View {
         .padding(.vertical, 10)
     }
 
-    // MARK: - Gestures (only while in control)
+    // MARK: - Gestures
 
-    private func controlGestures(in viewSize: CGSize) -> some Gesture {
+    /// The stage keeps its keyboard-free size; the keyboard covers its
+    /// bottom instead of refitting the page.
+    private func stageSize(visible: CGSize) -> CGSize {
+        if fullStage.width == visible.width, fullStage.height >= visible.height {
+            return fullStage
+        }
+        return visible
+    }
+
+    private func stageResized(to visible: CGSize) {
+        if !typingFocused || fullStage.width != visible.width || visible.height > fullStage.height {
+            fullStage = visible
+        }
+        let stage = stageSize(visible: visible)
+        var zoom = stageZoom
+        // The keyboard came up: lift the spot just tapped above it.
+        if visible.height < stage.height - 1, let tap = lastTapPoint {
+            let shown = tap.y + (zoom.pan.height - zoomAtTap(tap).pan.height)
+            let target = visible.height * 0.45
+            if shown > target {
+                zoom.pan.height -= shown - target
+            }
+        }
+        let clamped = zoom.clamped(in: stage, visibleHeight: visible.height)
+        if clamped != stageZoom {
+            withAnimation(.snappy) { stageZoom = clamped }
+        }
+    }
+
+    /// The zoom state a tap was measured against (the current one: taps do
+    /// not move the stage).
+    private func zoomAtTap(_ point: CGPoint) -> BrowserStageZoom { stageZoom }
+
+    /// Pinch zooms and a pan drag moves the stage, always (watching
+    /// included). In control: a tap clicks (and brings up the keyboard), a
+    /// long press then drag selects, an unzoomed drag scrolls the page.
+    private func stageGestures(stage: CGSize, visibleHeight: CGFloat) -> some Gesture {
+        let covered = visibleHeight < stage.height - 1
+        let pinch = MagnifyGesture()
+            .onChanged { value in
+                if !pinching {
+                    pinching = true
+                    zoomAtGestureStart = stageZoom
+                }
+                stageZoom = zoomAtGestureStart.zoomed(
+                    by: value.magnification,
+                    around: value.startLocation,
+                    in: stage,
+                    visibleHeight: visibleHeight
+                )
+            }
+            .onEnded { _ in
+                pinching = false
+                if stageZoom.scale < 1.05 {
+                    withAnimation(.snappy) {
+                        stageZoom = BrowserStageZoom(scale: 1, pan: stageZoom.pan)
+                            .clamped(in: stage, visibleHeight: visibleHeight)
+                    }
+                }
+            }
+        let select = LongPressGesture(minimumDuration: 0.35)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                guard inControl, !pinching, case let .second(true, drag?) = value else { return }
+                guard let point = pagePoint(stageZoom.unzoomed(drag.location, in: stage), stage) else { return }
+                if !selecting {
+                    selecting = true
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    send([
+                        .pointer(.move, x: point.x, y: point.y),
+                        .pointer(.down, x: point.x, y: point.y, button: "left", clicks: 1),
+                    ])
+                } else if inputQueue.count < 4 {
+                    send([.pointer(.move, x: point.x, y: point.y, button: "left")])
+                }
+                lastSelectPoint = point
+            }
+            .onEnded { _ in
+                guard selecting else { return }
+                selecting = false
+                if let point = lastSelectPoint {
+                    send([.pointer(.up, x: point.x, y: point.y, button: "left", clicks: 1)])
+                }
+                lastSelectPoint = nil
+            }
         let tap = SpatialTapGesture()
             .onEnded { value in
-                guard let point = pagePoint(value.location, viewSize) else { return }
-                typingFocused = false
+                guard inControl,
+                      let point = pagePoint(stageZoom.unzoomed(value.location, in: stage), stage)
+                else { return }
                 send(RemoteBrowserInputEvent.click(x: point.x, y: point.y))
+                lastTapPoint = value.location
+                // The keyboard follows the page's focus (the input reply
+                // says what the click focused).
+                
             }
         let drag = DragGesture(minimumDistance: 8)
             .onChanged { value in
+                guard !pinching, !selecting else { return }
+                if stageZoom.scale > 1.01 || covered {
+                    if !panning {
+                        panning = true
+                        zoomAtGestureStart = stageZoom
+                    }
+                    stageZoom = zoomAtGestureStart.panned(
+                        by: value.translation, in: stage, visibleHeight: visibleHeight
+                    )
+                    return
+                }
+                guard inControl else { return }
                 let previous = lastDragY ?? value.startLocation.y
                 lastDragY = value.location.y
                 // Finger up scrolls content down; convert view points to page
                 // pixels so a drag tracks the finger.
                 let scale = frameSize.height > 0
-                    ? frameSize.height / max(fittedHeight(viewSize), 1)
+                    ? frameSize.height / max(fittedHeight(stage), 1)
                     : 1
                 pendingScroll += (previous - value.location.y) * scale
-                flushScroll(anchor: pagePoint(value.location, viewSize))
+                flushScroll(anchor: pagePoint(value.location, stage))
             }
-            .onEnded { _ in lastDragY = nil }
-        return tap.exclusively(before: drag)
+            .onEnded { _ in
+                lastDragY = nil
+                panning = false
+            }
+        return pinch.simultaneously(with: select.exclusively(before: tap.exclusively(before: drag)))
+    }
+
+    private func copySelection() async {
+        guard let lease else { return }
+        copying = true
+        defer { copying = false }
+        do {
+            let text = try await client.copyBrowserSelection(sessionID: sessionID, leaseID: lease.leaseID)
+            if text.isEmpty {
+                copyNote = "Nothing selected. Long-press and drag to select text."
+            } else {
+                UIPasteboard.general.string = text
+                copyNote = "Copied \(text.count) characters."
+            }
+        } catch {
+            copyNote = "Couldn't copy the selection."
+        }
     }
 
     private func fittedHeight(_ viewSize: CGSize) -> CGFloat {
@@ -352,26 +583,41 @@ struct BrowserLiveView: View {
 
     // MARK: - Actions
 
-    private func sendTyped(thenEnter: Bool) {
-        let text = typed
-        guard !text.isEmpty || thenEnter else { return }
-        typed = ""
-        var events: [RemoteBrowserInputEvent] = text.isEmpty ? [] : [.text(text)]
-        if thenEnter { events += RemoteBrowserInputEvent.press("Enter") }
-        send(events)
+    private func send(_ events: [RemoteBrowserInputEvent]) {
+        guard lease != nil, !events.isEmpty else { return }
+        inputQueue += events
+        pumpInput()
     }
 
-    private func send(_ events: [RemoteBrowserInputEvent]) {
-        guard let lease, !events.isEmpty else { return }
+    /// Sends queued input one request at a time so keys never reorder.
+    private func pumpInput() {
+        guard !inputInFlight, !inputQueue.isEmpty, let lease else { return }
+        let batch = Array(inputQueue.prefix(32))
+        inputQueue.removeFirst(batch.count)
+        inputInFlight = true
         Task {
+            defer {
+                inputInFlight = false
+                pumpInput()
+            }
             do {
-                try await client.sendBrowserInput(
-                    sessionID: sessionID, leaseID: lease.leaseID, events: events
+                let focus = try await client.sendBrowserInputReportingFocus(
+                    sessionID: sessionID, leaseID: lease.leaseID, events: batch
                 )
+                switch focus {
+                case "editable", "frame": typingFocused = true
+                case "none": typingFocused = false
+                case nil:
+                    // An older Host: a click is usually into a field.
+                    if batch.contains(where: \.isRelease) { typingFocused = true }
+                default: break
+                }
                 inputError = nil
                 await renewIfNeeded()
             } catch let error as RemoteMacClientError where error.statusCode == 409 {
                 self.lease = nil
+                inputQueue.removeAll()
+                typingFocused = false
                 inputError = "Control ended. Take over again to keep going."
             } catch {
                 inputError = "Couldn't send that to the browser."
@@ -463,6 +709,11 @@ struct BrowserLiveView: View {
                 heldElsewhere = frame.takeover != nil && frame.takeover?.leaseID != lease?.leaseID
                 ask = frame.takeoverRequest
                 status = .live
+                // Opened from the request card's Take over.
+                if takesOverOnOpen, !tookOverOnOpen, canTakeOver, lease == nil {
+                    tookOverOnOpen = true
+                    Task { await toggleControl() }
+                }
                 // A Host at its long-poll cap answers at once with
                 // "unchanged" (wait_ms=0): back off instead of spinning.
                 if frame.unchanged == true,
@@ -570,5 +821,147 @@ struct PhoneBrowserSiteStrip: View {
         if let label = site.securityLabel { parts.append(label) }
         if let note = note(site) { parts.append(note) }
         return parts.joined(separator: ", ")
+    }
+}
+
+/// The stage's pinch zoom: a scale about the view's center plus a pan, both
+/// in view points. Input maps back through it before the aspect-fit mapping.
+struct BrowserStageZoom: Equatable {
+    static let maxScale: CGFloat = 5
+
+    var scale: CGFloat = 1
+    var pan: CGSize = .zero
+
+    /// The unzoomed view point under `point`.
+    func unzoomed(_ point: CGPoint, in viewSize: CGSize) -> CGPoint {
+        let center = CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)
+        return CGPoint(
+            x: center.x + (point.x - center.x - pan.width) / scale,
+            y: center.y + (point.y - center.y - pan.height) / scale
+        )
+    }
+
+    /// Zoomed by `factor` from this state, keeping the content under
+    /// `anchor` (a view point) under it.
+    func zoomed(
+        by factor: CGFloat,
+        around anchor: CGPoint,
+        in viewSize: CGSize,
+        visibleHeight: CGFloat? = nil
+    ) -> BrowserStageZoom {
+        let newScale = min(max(scale * factor, 1), Self.maxScale)
+        let center = CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)
+        let content = unzoomed(anchor, in: viewSize)
+        let pan = CGSize(
+            width: anchor.x - center.x - (content.x - center.x) * newScale,
+            height: anchor.y - center.y - (content.y - center.y) * newScale
+        )
+        return BrowserStageZoom(scale: newScale, pan: pan)
+            .clamped(in: viewSize, visibleHeight: visibleHeight)
+    }
+
+    /// Panned by `translation` from this state.
+    func panned(
+        by translation: CGSize,
+        in viewSize: CGSize,
+        visibleHeight: CGFloat? = nil
+    ) -> BrowserStageZoom {
+        BrowserStageZoom(
+            scale: scale,
+            pan: CGSize(width: pan.width + translation.width, height: pan.height + translation.height)
+        ).clamped(in: viewSize, visibleHeight: visibleHeight)
+    }
+
+    /// Never pans the content off the stage. With the keyboard covering the
+    /// stage's bottom (`visibleHeight` shorter than the stage), the content
+    /// may move up far enough to bring its bottom into view.
+    func clamped(in viewSize: CGSize, visibleHeight: CGFloat? = nil) -> BrowserStageZoom {
+        let maxX = viewSize.width * (scale - 1) / 2
+        let maxY = viewSize.height * (scale - 1) / 2
+        let visible = min(visibleHeight ?? viewSize.height, viewSize.height)
+        let minY = visible - viewSize.height / 2 * (1 + scale)
+        return BrowserStageZoom(
+            scale: scale,
+            pan: CGSize(
+                width: min(max(pan.width, -maxX), maxX),
+                height: min(max(pan.height, minY), maxY)
+            )
+        )
+    }
+}
+
+/// A hidden view that owns the phone keyboard and forwards each key to the
+/// page as it is typed: text as text, Delete as Backspace, Return as Enter.
+/// Private mode turns off predictions so the keyboard never learns what
+/// was typed (a password, say).
+struct BrowserKeyCatcher: UIViewRepresentable {
+    @Binding var active: Bool
+    var `private`: Bool
+    var onText: (String) -> Void
+    var onKey: (String) -> Void
+
+    func makeUIView(context: Context) -> KeyCatcherView {
+        KeyCatcherView()
+    }
+
+    func updateUIView(_ view: KeyCatcherView, context: Context) {
+        view.onText = onText
+        view.onKey = onKey
+        view.onResign = { if active { active = false } }
+        if view.isSecureTextEntry != `private` {
+            view.isSecureTextEntry = `private`
+            if view.isFirstResponder { view.reloadInputViews() }
+        }
+        if active, !view.isFirstResponder {
+            DispatchQueue.main.async { _ = view.becomeFirstResponder() }
+        } else if !active, view.isFirstResponder {
+            DispatchQueue.main.async { _ = view.resignFirstResponder() }
+        }
+    }
+
+    final class KeyCatcherView: UIView, UIKeyInput {
+        var onText: (String) -> Void = { _ in }
+        var onKey: (String) -> Void = { _ in }
+        var onResign: () -> Void = {}
+
+        var autocorrectionType: UITextAutocorrectionType = .no
+        var autocapitalizationType: UITextAutocapitalizationType = .none
+        var spellCheckingType: UITextSpellCheckingType = .no
+        var smartQuotesType: UITextSmartQuotesType = .no
+        var smartDashesType: UITextSmartDashesType = .no
+        var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+        var inlinePredictionType: UITextInlinePredictionType = .no
+        var keyboardType: UIKeyboardType = .default
+        var returnKeyType: UIReturnKeyType = .default
+        var isSecureTextEntry = false
+
+        override var canBecomeFirstResponder: Bool { true }
+        // Always "has text" so Delete reaches the page even with nothing
+        // typed on the phone.
+        var hasText: Bool { true }
+
+        func insertText(_ text: String) {
+            if text == "\n" {
+                onKey("Enter")
+            } else {
+                onText(text)
+            }
+        }
+
+        func deleteBackward() { onKey("Backspace") }
+
+        override func resignFirstResponder() -> Bool {
+            let resigned = super.resignFirstResponder()
+            if resigned { onResign() }
+            return resigned
+        }
+    }
+}
+
+private extension RemoteBrowserInputEvent {
+    /// A mouse press (part of a click).
+    var isRelease: Bool {
+        if case .pointer(.up, _, _, _, _, _, _, _) = self { return true }
+        return false
     }
 }

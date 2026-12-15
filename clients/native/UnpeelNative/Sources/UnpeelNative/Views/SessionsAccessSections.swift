@@ -141,8 +141,8 @@ struct SessionsAccessSections: View {
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.foreground)
                     Text(store.mcpAutoAddBrowserScreenshots
-                        ? "Browser MCP screenshots appear in the current session's gallery."
-                        : "Browser captures stay out of the gallery until an agent adds a "
+                        ? "Browser MCP screenshots appear in the current session's Artifacts."
+                        : "Browser captures stay out of Artifacts until an agent adds a "
                             + "selected image with Sessions use. Explicit phone screenshot "
                             + "requests are still added.")
                         .font(.system(size: 11))
@@ -152,7 +152,7 @@ struct SessionsAccessSections: View {
             }
         } header: {
             SettingsSectionHeader(
-                title: "Gallery",
+                title: "Artifacts",
                 description: "Choose whether Browser MCP captures are published as they are taken."
             )
         }

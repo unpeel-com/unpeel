@@ -837,6 +837,9 @@ final class UnpeelStore: ObservableObject {
     /// default (`mcp_auto_add_browser_screenshots`). Default on to preserve
     /// the original gallery behavior.
     @Published private(set) var mcpAutoAddBrowserScreenshots = true
+    /// The Host keeps this Mac from idle-sleeping while it has work
+    /// (`keep_awake`, default on).
+    @Published private(set) var keepAwake = true
 
     /// Unpeel Link profile (`profile_display_name` / `profile_avatar`): the
     /// nickname and emoji avatar presence surfaces show for this person when
@@ -4864,6 +4867,14 @@ final class UnpeelStore: ObservableObject {
 
     /// Toggle Browser MCP's default screenshot destination. Applied live: the
     /// browser host re-reads the shared app-state key for every screenshot.
+    func setKeepAwake(_ enabled: Bool) {
+        guard enabled != keepAwake else { return }
+        keepAwake = enabled
+        mutateAppStateJSON { root in
+            root["keep_awake"] = enabled
+        }
+    }
+
     func setMcpAutoAddBrowserScreenshots(_ enabled: Bool) {
         guard enabled != mcpAutoAddBrowserScreenshots else { return }
         mcpAutoAddBrowserScreenshots = enabled
@@ -6010,6 +6021,10 @@ final class UnpeelStore: ObservableObject {
         let worktreeAccess = stateFile?.mcpWorktreeAccess ?? false
         if worktreeAccess != mcpWorktreeAccess {
             mcpWorktreeAccess = worktreeAccess
+        }
+        let keepsAwake = stateFile?.keepAwake ?? true
+        if keepsAwake != keepAwake {
+            keepAwake = keepsAwake
         }
         let autoAddBrowserScreenshots = stateFile?.mcpAutoAddBrowserScreenshots ?? true
         if autoAddBrowserScreenshots != mcpAutoAddBrowserScreenshots {
@@ -10055,6 +10070,28 @@ final class UnpeelStore: ObservableObject {
 
     var canTakeOverBrowsers: Bool {
         remoteHostRuntime.supportsHostOperation(RemoteControlProtocol.browserTakeoverCapability)
+    }
+
+    var canDismissBrowserRequests: Bool {
+        remoteHostRuntime.supportsHostOperation(RemoteControlProtocol.browserTakeoverDismissCapability)
+    }
+
+    /// Decline the agent's takeover request: its `request_takeover` returns
+    /// "declined" and the Session stops showing as blocked.
+    func dismissBrowserTakeoverRequest(_ sessionID: String) {
+        guard canDismissBrowserRequests,
+              let body = try? JSONSerialization.data(withJSONObject: ["sessionID": sessionID])
+        else { return }
+        let runtime = remoteHostRuntime
+        Task {
+            _ = try? await runtime.resourceRequest(
+                operation: "browserTakeoverDismiss",
+                capability: RemoteControlProtocol.browserTakeoverDismissCapability,
+                parameters: [:],
+                bytes: body
+            )
+            await MainActor.run { self.scheduleRescan(after: 0) }
+        }
     }
 
     func openBrowserLive(_ sessionID: String, takeOver: Bool = false) {

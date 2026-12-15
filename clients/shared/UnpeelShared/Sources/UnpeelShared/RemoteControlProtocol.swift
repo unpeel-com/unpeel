@@ -789,6 +789,9 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
     /// The Session's agent browser is running (Browser Live, minor 28), so a
     /// Controller can offer the live view. Additive; false on older Hosts.
     public let browserOpen: Bool
+    /// The agent acted in its browser in the last few seconds. Additive;
+    /// false on older Hosts.
+    public let browserBusy: Bool
     /// The agent's pending request for a person to take over its browser
     /// (`browser_request_takeover`). Additive; nil on older Hosts.
     public let browserTakeoverReason: String?
@@ -834,6 +837,7 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         phoneFitRows: Int? = nil,
         phoneFitSinceUnixMs: Int64? = nil,
         browserOpen: Bool = false,
+        browserBusy: Bool = false,
         browserTakeoverReason: String? = nil,
         latestAlertBody: String? = nil,
         latestAlertAtUnixMs: Int64? = nil,
@@ -869,6 +873,7 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         self.phoneFitRows = phoneFitRows
         self.phoneFitSinceUnixMs = phoneFitSinceUnixMs
         self.browserOpen = browserOpen
+        self.browserBusy = browserBusy
         self.browserTakeoverReason = browserTakeoverReason
         self.latestAlertBody = latestAlertBody
         self.latestAlertAtUnixMs = latestAlertAtUnixMs
@@ -887,7 +892,7 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         case spinnerColorHex
         case hostStartedAtUnixMs
         case phoneFitColumns, phoneFitRows, phoneFitSinceUnixMs
-        case browserOpen, browserTakeoverReason
+        case browserOpen, browserBusy, browserTakeoverReason
         case latestAlertBody, latestAlertAtUnixMs
         case cwd
         case activitySource
@@ -927,6 +932,7 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         phoneFitRows = try c.decodeIfPresent(Int.self, forKey: .phoneFitRows)
         phoneFitSinceUnixMs = try c.decodeIfPresent(Int64.self, forKey: .phoneFitSinceUnixMs)
         browserOpen = try c.decodeIfPresent(Bool.self, forKey: .browserOpen) ?? false
+        browserBusy = try c.decodeIfPresent(Bool.self, forKey: .browserBusy) ?? false
         browserTakeoverReason = try c.decodeIfPresent(String.self, forKey: .browserTakeoverReason)
         latestAlertBody = try c.decodeIfPresent(String.self, forKey: .latestAlertBody)
         latestAlertAtUnixMs = try c.decodeIfPresent(Int64.self, forKey: .latestAlertAtUnixMs)

@@ -192,7 +192,7 @@ unpeel mcp <tool> <action> [key=value ...] [--json '{...}']
 unpeel browser open <url> | snapshot | click <target> | fill <target> <text>
               | type <target> <text> | press <key> | get <what> [target]
               | screenshot [--full] [--annotate] | scroll <dir> | wait [ms=…|selector=…]
-unpeel artifacts publish <image>             # artifacts add_to_gallery
+unpeel artifacts publish <file> [replace=<name>]  # artifacts add_to_gallery (image, video, 3D model)
 unpeel current                               # sessions current: you + pane neighbors
 unpeel report <summary> [--status update|done|blocked] [--details TEXT]
 unpeel worktree create <name> [--branch B] [--base REF] [--project ID]

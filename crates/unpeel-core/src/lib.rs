@@ -76,6 +76,12 @@ pub mod mcp_gate;
 #[cfg(feature = "native-host")]
 pub mod mcp_host;
 #[cfg(feature = "native-host")]
+mod mcp_progress;
+#[cfg(feature = "native-host")]
+mod mcp_tasks;
+#[cfg(feature = "native-host")]
+mod mcp_tasks_wire;
+#[cfg(feature = "native-host")]
 pub mod menu_prompt;
 #[cfg(feature = "native-host")]
 mod pane_context;

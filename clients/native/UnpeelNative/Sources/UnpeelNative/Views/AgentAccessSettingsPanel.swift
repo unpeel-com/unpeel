@@ -21,7 +21,7 @@ struct AgentAccessSettingsPanel: View {
                         title: "Agent access",
                         description: "What connected agents may do through Unpeel's tools: read and "
                             + "type into your other sessions, prepare "
-                            + "worktrees, and publish to the gallery. Reads are open; every write "
+                            + "worktrees, and publish to Artifacts. Reads are open; every write "
                             + "follows the policies here. This is a cooperative policy for agents "
                             + "using Unpeel's tools, not a sandbox."
                     )

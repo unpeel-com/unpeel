@@ -24,6 +24,7 @@ Script this workspace's allowlisted settings:
   mcp_nonchild_write_access            ask | allow | deny
   mcp_worktree_access                  true | false
   mcp_auto_add_browser_screenshots     true | false
+  keep_awake                           true | false (keep this Mac from idle-sleeping while the Host has work)
   sidebar_stopped_limit                0 | 3 | 5 | 10 | 15 | 25 (stopped sessions kept per group)
   theme                                system | light | dark
 
@@ -40,6 +41,7 @@ enum SettingKey {
     ComputerAccess,
     McpWorktreeAccess,
     McpAutoAddBrowserScreenshots,
+    KeepAwake,
     SidebarStoppedLimit,
     Theme,
 }
@@ -49,13 +51,14 @@ enum SettingKey {
 const SIDEBAR_LIMIT_OPTIONS: [u64; 6] = [0, 3, 5, 10, 15, 25];
 
 impl SettingKey {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::SessionsMcp,
         Self::BrowserMcp,
         Self::BrowserDefaultAccess,
         Self::McpNonchildWriteAccess,
         Self::McpWorktreeAccess,
         Self::McpAutoAddBrowserScreenshots,
+        Self::KeepAwake,
         Self::SidebarStoppedLimit,
         Self::Theme,
     ];
@@ -71,6 +74,7 @@ impl SettingKey {
             "computer_access" => Ok(Self::ComputerAccess),
             "mcp_worktree_access" => Ok(Self::McpWorktreeAccess),
             "mcp_auto_add_browser_screenshots" => Ok(Self::McpAutoAddBrowserScreenshots),
+            "keep_awake" => Ok(Self::KeepAwake),
             "sidebar_stopped_limit" => Ok(Self::SidebarStoppedLimit),
             "theme" => Ok(Self::Theme),
             _ => Err(format!(
@@ -94,6 +98,7 @@ impl SettingKey {
             Self::ComputerAccess => "computer_access",
             Self::McpWorktreeAccess => "mcp_worktree_access",
             Self::McpAutoAddBrowserScreenshots => "mcp_auto_add_browser_screenshots",
+            Self::KeepAwake => "keep_awake",
             Self::SidebarStoppedLimit => "sidebar_stopped_limit",
             Self::Theme => "theme",
         }
@@ -105,7 +110,9 @@ impl SettingKey {
             Self::BrowserDefaultAccess => "on, ask, or off",
             Self::McpNonchildWriteAccess => "ask, allow, or deny",
             Self::ComputerAccess => "ask, allow, or off",
-            Self::McpWorktreeAccess | Self::McpAutoAddBrowserScreenshots => "true or false",
+            Self::McpWorktreeAccess | Self::McpAutoAddBrowserScreenshots | Self::KeepAwake => {
+                "true or false"
+            }
             Self::SidebarStoppedLimit => "0, 3, 5, 10, 15, or 25",
             Self::Theme => "system, light, or dark",
         }
@@ -131,7 +138,7 @@ impl SettingKey {
                 "ask" | "allow" | "off" => Value::String(normalized),
                 _ => return self.invalid_value(raw),
             },
-            Self::McpWorktreeAccess | Self::McpAutoAddBrowserScreenshots => {
+            Self::McpWorktreeAccess | Self::McpAutoAddBrowserScreenshots | Self::KeepAwake => {
                 match normalized.as_str() {
                     "true" => Value::Bool(true),
                     "false" => Value::Bool(false),
@@ -206,6 +213,12 @@ impl SettingKey {
                     .and_then(Value::as_bool)
                     .unwrap_or(true),
             ),
+            Self::KeepAwake => Value::Bool(
+                state
+                    .get("keep_awake")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+            ),
             Self::SidebarStoppedLimit => Value::Number(
                 state
                     .get("sidebar_stopped_limit")
@@ -260,6 +273,9 @@ impl SettingKey {
             }
             Self::McpAutoAddBrowserScreenshots => {
                 state.insert("mcp_auto_add_browser_screenshots".into(), value);
+            }
+            Self::KeepAwake => {
+                state.insert("keep_awake".into(), value);
             }
             Self::SidebarStoppedLimit => {
                 state.insert("sidebar_stopped_limit".into(), value);

@@ -37,6 +37,7 @@ func sessionOrganizeResumePresentation(
 struct SessionOrganizeSheet: View {
     var store: RemotePreviewStore
     let session: RemoteSessionSummary
+    @State private var sessionIDCopied = false
     @Environment(\.dismiss) private var dismiss
 
     @State private var title: String
@@ -165,6 +166,22 @@ struct SessionOrganizeSheet: View {
                         } else {
                             Text("Copy the conversation as Markdown, using your Mac's Settings \u{25B8} Transcripts content options.")
                         }
+                    }
+                }
+
+                Section {
+                    Button {
+                        UIPasteboard.general.string = session.id
+                        sessionIDCopied = true
+                    } label: {
+                        Label(
+                            "Copy session ID",
+                            systemImage: sessionIDCopied ? "checkmark" : "number"
+                        )
+                    }
+                } footer: {
+                    if sessionIDCopied {
+                        Text("Copied \(session.id)")
                     }
                 }
 

@@ -21,19 +21,42 @@ struct SessionArtifact: Identifiable, Equatable, Sendable {
     /// Stable within a session: kind + filename is the on-disk address.
     var id: String { "\(kind)/\(name)" }
 
-    var isImage: Bool {
-        ["png", "jpg", "jpeg", "gif", "webp"].contains(
-            (name as NSString).pathExtension.lowercased()
-        )
+    /// Changes whenever the bytes behind the same name do: `add_to_gallery`
+    /// with `replace` keeps the file name and swaps the content atomically,
+    /// so thumbnail caches and viewers key on this, never on `id` alone.
+    var versionID: String {
+        "\(id)@\(size)-\(Int64(modifiedAt.timeIntervalSince1970 * 1000))"
     }
+
+    var fileExtension: String { (name as NSString).pathExtension.lowercased() }
+
+    var isImage: Bool { Self.imageExtensions.contains(fileExtension) }
+    /// Videos the Host accepts into the gallery (video/mp4, video/quicktime).
+    var isVideo: Bool { Self.videoExtensions.contains(fileExtension) }
+    /// 3D models the Host accepts (USDZ, OBJ, STL, PLY).
+    var isModel: Bool { Self.modelExtensions.contains(fileExtension) }
+    /// Read-only documents the Host accepts: Markdown, plain text/logs,
+    /// CSV, JSON, PDF.
+    var isDocument: Bool { Self.documentExtensions.contains(fileExtension) }
+    /// Kinds Artifacts previews in place; anything else opens in its
+    /// default app.
+    var opensInGallery: Bool { isImage || isVideo || isModel || isDocument }
+
+    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
+    static let videoExtensions: Set<String> = ["mp4", "m4v", "mov"]
+    static let modelExtensions: Set<String> = ["usdz", "obj", "stl", "ply"]
+    static let documentExtensions: Set<String> = [
+        "md", "markdown", "txt", "log", "csv", "json", "pdf",
+    ]
 }
 
 enum SessionArtifactStore {
     /// Gallery kinds. `screenshots` and `downloads` are browser-MCP output
     /// (under `artifacts/browser/`), `computer` is computer-MCP captures,
-    /// and `uploads` is images the user added or edited from the phone — so
-    /// the gallery is a unified per-session image view, not just one
-    /// source's captures.
+    /// and `uploads` is images the user added or edited from the phone plus
+    /// whatever the agent published with `add_to_gallery` (images, videos,
+    /// 3D models, documents) — so the gallery is a unified per-session media view, not
+    /// just one source's captures.
     static let listedKinds = ["screenshots", "downloads", "uploads", "computer"]
 
     static func root(_ sessionID: String) -> URL {

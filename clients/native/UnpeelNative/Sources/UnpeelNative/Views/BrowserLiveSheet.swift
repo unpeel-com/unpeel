@@ -15,11 +15,16 @@ import UnpeelShared
 struct BrowserLiveSheet: View {
     let target: BrowserLiveTarget
     let onClose: () -> Void
+    /// The Host lets a person decline the agent's request.
+    let canDismiss: Bool
     @StateObject private var model: BrowserLiveModel
 
     init(target: BrowserLiveTarget, runtime: RemoteHostRuntime, onClose: @escaping () -> Void) {
         self.target = target
         self.onClose = onClose
+        self.canDismiss = runtime.supportsHostOperation(
+            RemoteControlProtocol.browserTakeoverDismissCapability
+        )
         _model = StateObject(wrappedValue: BrowserLiveModel(target: target, runtime: runtime))
     }
 
@@ -64,6 +69,12 @@ struct BrowserLiveSheet: View {
                 BrowserAgentQuote(reason: ask.displayReason)
             }
             Spacer(minLength: 0)
+            if canDismiss {
+                Button("Dismiss") {
+                    Task { await model.dismissRequest() }
+                }
+                .help("Tell the agent you won't take over")
+            }
             if model.canTakeOver {
                 Button("Take over") {
                     Task { await model.takeOver() }

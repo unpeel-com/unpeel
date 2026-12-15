@@ -638,6 +638,8 @@ pub struct HostRuntime {
     pairing_requested: bool,
     pairing_completion_recorded: bool,
     computer: ComputerAdapter,
+    /// Holds the Mac awake while the Host has work (`keep_awake.rs`).
+    keep_awake: crate::keep_awake::KeepAwake,
     resizes: MobileResizes,
     mark_read_tx: mpsc::Sender<String>,
     mark_read_rx: mpsc::Receiver<String>,
@@ -777,6 +779,7 @@ impl HostRuntime {
             pty_core_status: None,
             retention: crate::retention::Retention::default(),
             schedules: crate::schedule_runner::ScheduleRunner::default(),
+            keep_awake: crate::keep_awake::KeepAwake::default(),
             last_upload_sweep: None,
             browser_engine_rx: if browser_engine_install_enabled() {
                 Some(spawn_browser_engine_install(&home))
@@ -921,6 +924,9 @@ impl HostRuntime {
             self.sweep_incomplete_uploads();
         }
         self.schedules.step(&self.model.rows, self.hook_port);
+        if self.keep_awake.due() {
+            self.step_keep_awake();
+        }
         self.reconcile_link(&mut emitted);
         self.supervise_streamer(&mut emitted);
         self.supervise_pty_core(&mut emitted);
@@ -1414,6 +1420,32 @@ impl HostRuntime {
     /// Reap leftover per-process session hosts on a background thread. The
     /// kill path waits up to ~2s per orphan, so it must never run inline in
     /// the worker tick; `reap_in_flight` keeps at most one sweep going.
+    /// Hold the machine awake while an agent works, a browser takeover is
+    /// open, or a Controller is watching a Session (`keep_awake` setting,
+    /// default on).
+    fn step_keep_awake(&mut self) {
+        let enabled = unpeel_core::app_state::load()
+            .ok()
+            .and_then(|state| state.get("keep_awake").and_then(serde_json::Value::as_bool))
+            .unwrap_or(true);
+        let now = crate::presence::now_ms();
+        let needed = enabled
+            && self.model.rows.iter().any(|row| {
+                matches!(
+                    row.status,
+                    crate::sessions::Status::Busy | crate::sessions::Status::Starting
+                ) || (row.status != crate::sessions::Status::Exited
+                    && (unpeel_core::browser_live::takeover_blocks_agent(&row.id)
+                        || unpeel_core::browser_live::takeover_request_pending_in(
+                            &unpeel_core::session_host::session_dir(&row.id),
+                        )
+                        || self.presence.any_viewer(&row.id, now)))
+            });
+        if let Some(line) = self.keep_awake.step(enabled, needed) {
+            crate::tracelog::trace("serve", line);
+        }
+    }
+
     fn spawn_reap(&self) {
         if self.reap_in_flight.swap(true, Ordering::SeqCst) {
             return;

@@ -670,24 +670,8 @@ struct RemoteGhosttyTerminalSurface: View {
                 // instead of colliding with the floating title chrome.
                 TerminalTopGlassVeil(height: reservedTop + 8, background: frameBackground)
 
-                // The exceptional manual-fit control also stays in the frame,
-                // above the terminal card. Gallery moved into TerminalTopBar.
-                if !renderer.desktopFitActive {
-                    Button {
-                        renderer.toggleDesktopFit()
-                    } label: {
-                        Image(systemName: "rectangle.arrowtriangle.2.inward")
-                            .font(.system(size: 14, weight: .semibold))
-                            .rotationEffect(.degrees(90))
-                            .frame(width: 40, height: 40)
-                    }
-                    .foregroundStyle(.primary)
-                    .iosCircularGlassControl()
-                    .accessibilityLabel("Fit terminal to screen")
-                    .padding(.trailing, 12)
-                    .padding(.top, max(4, reservedTop - 48))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                }
+                // Manual fit lives in the top bar's ••• menu
+                // ("Fit terminal to screen"), driven through the store.
 
 
                 TerminalScrollToBottomButton(
@@ -933,7 +917,12 @@ struct RemoteGhosttyTerminalSurface: View {
                     canvasSize: canvasSize
                 )
             }
-            .onChange(of: renderer.desktopFitActive) { _ in
+            .onAppear { store?.selectedTerminalNeedsFit = !renderer.desktopFitActive }
+            .onChange(of: store?.fitTerminalRequest) { _ in
+                if !renderer.desktopFitActive { renderer.toggleDesktopFit() }
+            }
+            .onChange(of: renderer.desktopFitActive) { active in
+                store?.selectedTerminalNeedsFit = !active
                 // Fit-to-screen must read as one motion: the canvas snaps
                 // back to its unpanned frame while the grid change arrives.
                 withAnimation(.easeOut(duration: 0.18)) {

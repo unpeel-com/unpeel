@@ -185,6 +185,38 @@ struct TerminalDetailView: View {
                     )
                         .zIndex(4)
 
+                    // Browser and Artifacts float inside the terminal's top
+                    // right corner, under the bar; the takeover card takes
+                    // the corner while it is up.
+                    if store.browserAskCardSessionID != session.id {
+                        TerminalCornerButtons(store: store, session: session)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.top, SessionDetailLayout.terminalTopInset + 6)
+                            .padding(.horizontal, 12)
+                            .zIndex(4)
+                            .transition(.opacity)
+                    }
+
+                    if store.browserAskCardSessionID == session.id,
+                       let reason = store.selectedBrowserTakeoverReason {
+                        BrowserAskCard(
+                            client: connection.client,
+                            sessionID: session.id,
+                            reason: reason,
+                            canTakeOver: store.supportsBrowserTakeover,
+                            canDismiss: store.supportsBrowserTakeoverDismiss,
+                            onTakeOver: { store.openBrowserLiveFromAsk(takeOver: true) },
+                            onOpen: { store.openBrowserLiveFromAsk(takeOver: false) },
+                            onDismiss: { store.dismissBrowserTakeoverRequest(sessionID: session.id) },
+                            onClose: { store.browserAskCardSessionID = nil }
+                        )
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.top, SessionDetailLayout.terminalTopInset + 4)
+                        .padding(.horizontal, 12)
+                        .zIndex(5)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+
                     if let approval = store.pendingApproval(forSessionID: session.id) {
                         ApprovalPromptOverlay(store: store, approval: approval)
                             .zIndex(3)
@@ -205,6 +237,15 @@ struct TerminalDetailView: View {
                     }
                 }
                 .animation(.easeOut(duration: 0.22), value: session.status)
+                .animation(.snappy, value: store.browserAskCardSessionID)
+                // The takeover card needs the screen: put the terminal
+                // keyboard away when it appears.
+                .onChange(of: store.browserAskCardSessionID) { _, sessionID in
+                    if sessionID != nil { dismissTerminalKeyboard() }
+                }
+                .onChange(of: store.topBarSheet) { _, sheet in
+                    if sheet == .browserLive { dismissTerminalKeyboard() }
+                }
                 .animation(
                     .easeOut(duration: 0.18),
                     value: store.pendingApproval(forSessionID: session.id)?.id
@@ -504,12 +545,6 @@ struct TerminalTopBar: View {
     var store: RemotePreviewStore
     @EnvironmentObject private var connection: RemoteConnectionStore
     let session: RemoteSessionSummary
-    /// Pulses the top-bar gallery control when a new browser/computer capture
-    /// lands for this session.
-    @State private var galleryPulse = false
-
-    private static let captureArtifactKinds: Set<String> = ["screenshots", "computer"]
-
     var body: some View {
         ZStack {
             VStack(alignment: .center, spacing: 2) {
@@ -573,57 +608,33 @@ struct TerminalTopBar: View {
 
                 Spacer(minLength: 0)
 
+
                 // Every session action lives in one menu: the bar stays
                 // the title, the sidebar, and this. Activity moved into the
                 // sidebar's Activity tab.
                 Menu {
-                    if session.isAgentSession {
+                    if store.selectedTerminalNeedsFit {
                         Button {
-                            dismissTerminalKeyboard()
-                            galleryPulse = false
-                            store.topBarSheet = .gallery
+                            store.fitTerminalRequest += 1
                         } label: {
-                            Label("Gallery", systemImage: "photo.on.rectangle")
-                        }
-                    }
-                    if session.isAgentSession && store.supportsBrowserLive {
-                        Button {
-                            dismissTerminalKeyboard()
-                            store.topBarSheet = .browserLive
-                        } label: {
-                            Label(
-                                store.selectedBrowserTakeoverReason == nil
-                                    ? "Live browser" : "Live browser — the agent needs you",
-                                systemImage: "cursorarrow.rays"
-                            )
+                            Label("Fit terminal to screen", systemImage: "arrow.down.right.and.arrow.up.left")
                         }
                     }
                     Button {
                         dismissTerminalKeyboard()
                         store.presentSessionOrganize(for: nil)
                     } label: {
-                        Label("Organize session", systemImage: "slider.horizontal.3")
+                        Label("Edit session", systemImage: "slider.horizontal.3")
                     }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 40, height: 40)
-                        .overlay(alignment: .topTrailing) {
-                            // The agent is asking you to take over its browser.
-                            if store.selectedBrowserTakeoverReason != nil {
-                                Circle()
-                                    .fill(Color.orange)
-                                    .frame(width: 9, height: 9)
-                                    .offset(x: -7, y: 7)
-                            }
-                        }
                         .contentShape(Rectangle())
                 }
                 .menuOrder(.fixed)
                 .iosCircularGlassControl()
-                .scaleEffect(galleryPulse ? 1.08 : 1)
-                .animation(.spring(response: 0.3, dampingFraction: 0.5), value: galleryPulse)
                 .accessibilityLabel(
                     store.selectedBrowserTakeoverReason == nil
                         ? "Session actions" : "Session actions, the agent needs you"
@@ -636,35 +647,8 @@ struct TerminalTopBar: View {
         // The bell/organize sheets are presented at the ROOT (see
         // UnpeelIOSRootView), driven by store.topBarSheet — a `.sheet` nested
         // over the Metal terminal surface doesn't present reliably.
-        .task(id: session.id) { await watchForNewScreenshots() }
     }
 
-    /// Lightweight metadata polling. The first sample establishes the floor;
-    /// only a newer agent capture pulses the gallery control.
-    @MainActor
-    private func watchForNewScreenshots() async {
-        // No gallery control to pulse for shells/App sessions — skip the
-        // artifact polling entirely.
-        guard session.isAgentSession else { return }
-        var baseline: Int64 = -1
-        while !Task.isCancelled {
-            if let list = try? await store.client.browserArtifacts(sessionID: session.id) {
-                let newest = list.artifacts
-                    .filter { Self.captureArtifactKinds.contains($0.kind) }
-                    .map(\.modifiedAtUnixMs)
-                    .max() ?? 0
-                if baseline < 0 {
-                    baseline = newest
-                } else if newest > baseline {
-                    baseline = newest
-                    galleryPulse = true
-                    try? await Task.sleep(nanoseconds: 2_200_000_000)
-                    galleryPulse = false
-                }
-            }
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-        }
-    }
 
     /// Branch under the title, like the desktop titlebar: the session's
     /// worktree branch when it has one, else the project's live HEAD.
@@ -884,5 +868,253 @@ struct EmptyTerminalState: View {
     /// Mac at all (nothing is being retried, so "connecting" would be a lie).
     private var unreachable: Bool {
         store.isUnreachable || connection.pairedMacName == nil
+    }
+}
+
+/// The top-right card shown when the agent asks a person to take over its
+/// browser (like the Mac's pane card).
+struct BrowserAskCard: View {
+    let client: RemoteMacClient
+    let sessionID: String
+    let reason: String
+    let canTakeOver: Bool
+    let canDismiss: Bool
+    let onTakeOver: () -> Void
+    let onOpen: () -> Void
+    let onDismiss: () -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "hand.raised.fill")
+                    .foregroundStyle(Color.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("The agent is asking you to take over")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Agent says: \u{201C}\(RemoteBrowserAgentText.sanitizedReason(reason))\u{201D}")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                }
+                Spacer(minLength: 0)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 28, height: 28)
+                }
+                .accessibilityLabel("Close")
+            }
+            BrowserLiveThumbnail(client: client, sessionID: sessionID)
+                .onTapGesture(perform: onOpen)
+            HStack(spacing: 8) {
+                if canDismiss {
+                    Button("Dismiss", action: onDismiss)
+                        .buttonStyle(.bordered)
+                }
+                Spacer(minLength: 0)
+                Button("Open", action: onOpen)
+                    .buttonStyle(.bordered)
+                if canTakeOver {
+                    Button("Take over", action: onTakeOver)
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                }
+            }
+            .controlSize(.small)
+        }
+        .padding(12)
+        .frame(maxWidth: 340)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.35))
+        )
+        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+    }
+}
+
+/// A small live view of the agent's browser, polled only while shown.
+/// Frames are never kept.
+struct BrowserLiveThumbnail: View {
+    let client: RemoteMacClient
+    let sessionID: String
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.medium)
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .aspectRatio(16 / 10, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityLabel("Live view of the agent's browser")
+        .task(id: sessionID) { await poll() }
+    }
+
+    private func poll() async {
+        var seq: UInt64 = 0
+        while !Task.isCancelled {
+            do {
+                let frame = try await client.browserLiveFrame(
+                    sessionID: sessionID, afterSeq: seq, waitMs: 10_000
+                )
+                seq = frame.seq
+                if frame.jpegData != nil {
+                    let decoded = await Task.detached(priority: .userInitiated) {
+                        frame.decodedImage()
+                    }.value
+                    if let decoded { image = UIImage(cgImage: decoded) }
+                }
+                if frame.unchanged == true {
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            } catch {
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+}
+
+/// The top bar's browser button: a ghost icon that shimmers while the agent
+/// is browsing and carries an orange dot while it asks for a person.
+/// The session's Browser (while the agent has one open) and Artifacts
+/// buttons, side by side in the terminal's top right corner, in the same
+/// glass style as the bar's controls.
+struct TerminalCornerButtons: View {
+    let store: RemotePreviewStore
+    let session: RemoteSessionSummary
+
+    /// Pulses the Artifacts button when a new browser/computer capture lands.
+    @State private var galleryPulse = false
+
+    private static let captureArtifactKinds: Set<String> = ["screenshots", "computer"]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if session.isAgentSession && store.supportsBrowserLive && session.browserOpen {
+                BrowserTopBarButton(
+                    busy: session.browserBusy,
+                    asking: store.selectedBrowserTakeoverReason != nil
+                ) {
+                    dismissTerminalKeyboard()
+                    store.browserLiveTakesOverOnOpen = false
+                    store.topBarSheet = .browserLive
+                }
+                .iosCircularGlassControl()
+            }
+            if session.isAgentSession {
+                Button {
+                    dismissTerminalKeyboard()
+                    galleryPulse = false
+                    store.topBarSheet = .gallery
+                } label: {
+                    Image(systemName: "photo.on.rectangle")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .iosCircularGlassControl()
+                .scaleEffect(galleryPulse ? 1.08 : 1)
+                .animation(.spring(response: 0.3, dampingFraction: 0.5), value: galleryPulse)
+                .accessibilityLabel("Artifacts")
+            }
+        }
+        .task(id: session.id) { await watchForNewScreenshots() }
+    }
+
+    /// Lightweight metadata polling. The first sample establishes the floor;
+    /// only a newer agent capture pulses the gallery control.
+    @MainActor
+    private func watchForNewScreenshots() async {
+        // No gallery control to pulse for shells/App sessions — skip the
+        // artifact polling entirely.
+        guard session.isAgentSession else { return }
+        var baseline: Int64 = -1
+        while !Task.isCancelled {
+            if let list = try? await store.client.browserArtifacts(sessionID: session.id) {
+                let newest = list.artifacts
+                    .filter { Self.captureArtifactKinds.contains($0.kind) }
+                    .map(\.modifiedAtUnixMs)
+                    .max() ?? 0
+                if baseline < 0 {
+                    baseline = newest
+                } else if newest > baseline {
+                    baseline = newest
+                    galleryPulse = true
+                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                    galleryPulse = false
+                }
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+    }
+}
+
+struct BrowserTopBarButton: View {
+    let busy: Bool
+    let asking: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            icon
+                .frame(width: 40, height: 40)
+                .overlay(alignment: .topTrailing) {
+                    if asking {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 9, height: 9)
+                            .offset(x: -7, y: 7)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(asking ? "Live browser, the agent needs you" : "Live browser")
+        .accessibilityValue(busy ? "The agent is browsing" : "")
+    }
+
+    private var glyph: some View {
+        Image(systemName: "macwindow.and.cursorarrow")
+            .font(.system(size: 17, weight: .semibold))
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        if busy {
+            // A highlight sweeps across the glyph.
+            TimelineView(.animation) { context in
+                let phase = context.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: 1.6) / 1.6
+                ZStack {
+                    Color.white.opacity(0.5)
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .white, location: 0.5),
+                            .init(color: .clear, location: 1),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: 16)
+                    .offset(x: CGFloat(phase) * 40 - 20)
+                }
+                .frame(width: 24, height: 24)
+                .mask(glyph)
+            }
+        } else {
+            glyph.foregroundStyle(.white)
+        }
     }
 }

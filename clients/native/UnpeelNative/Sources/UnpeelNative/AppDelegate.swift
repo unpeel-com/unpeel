@@ -729,7 +729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, SPUU
     }
 
     /// Session ▸ Take Screenshot… greys out while the session gallery is
-    /// disabled (Appearance ▸ "Session gallery") — the gallery chip owns the
+    /// disabled (Appearance ▸ "Session Artifacts") — the gallery chip owns the
     /// capture flow, so with no chip mounted the notification goes nowhere.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(closePaneOrWindowFromMenu) {

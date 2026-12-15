@@ -222,7 +222,7 @@ fn real_frame() -> &'static str {
 
 /// A small solid-color JPEG as base64, leaked for `fake_engine`.
 fn tiny_jpeg(shade: u8) -> &'static str {
-    let (w, h) = (32usize, 24usize);
+    let (w, h) = (32usize, 18usize); // 16:9, the shape its metadata claims
     let rgb = vec![shade; w * h * 3];
     let mut jpeg = Vec::new();
     jpeg_encoder::Encoder::new(&mut jpeg, 80)
@@ -561,6 +561,160 @@ fn real_engine_streams_frames_and_accepts_takeover_input() {
 }
 
 #[test]
+fn a_frame_reports_the_page_size_its_pixels_show() {
+    let mut shared = Shared::default();
+    // Metadata and pixels agree: metadata wins (it is page space).
+    assert_eq!(
+        frame_page_size((1280, 720), (1280, 720), &mut shared),
+        (1280, 720)
+    );
+    assert_eq!(
+        frame_page_size((1280, 720), (2560, 1440), &mut shared),
+        (1280, 720)
+    );
+    assert!(!shared.measure_wanted);
+    // A resized window: the engine still says 1280x720 while the JPEG shows
+    // a 1343x848 page scaled to 1140x720. Ask for a measurement; meanwhile
+    // report the JPEG's own (right-shaped) size.
+    assert_eq!(
+        frame_page_size((1280, 720), (1140, 720), &mut shared),
+        (1140, 720)
+    );
+    assert!(shared.measure_wanted);
+    shared.page_size = Some((1343, 848));
+    assert_eq!(
+        frame_page_size((1280, 720), (1140, 720), &mut shared),
+        (1343, 848)
+    );
+    // A stale measurement of another shape is never used.
+    assert_eq!(
+        frame_page_size((1280, 720), (720, 1280), &mut shared),
+        (720, 1280)
+    );
+    assert_eq!(parse_page_size("\"1343x848\"\n"), Some((1343, 848)));
+    assert_eq!(parse_page_size("1343x848"), Some((1343, 848)));
+    for bad in ["", "x", "0x848", "99999x1", "abc", "1343"] {
+        assert_eq!(parse_page_size(bad), None, "{bad}");
+    }
+}
+
+/// What a phone does: map a tap from the frame's reported size, click, then
+/// type. Run with `--ignored` on a machine with the browser engine.
+#[test]
+#[ignore]
+fn real_engine_tap_focuses_a_field_and_typing_reaches_it() {
+    let engine = crate::browser_engine::resolve(&crate::app_paths::unpeel_home())
+        .expect("agent-browser installed");
+    let session = format!("tap{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let mut fx = fixture(&session);
+    fx.env.engine_home = Some(crate::app_paths::unpeel_home());
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new(&engine)
+            .args(args)
+            .env("AGENT_BROWSER_NATIVE", "1")
+            .env("AGENT_BROWSER_SESSION", format!("unpeel-{session}"))
+            .env("AGENT_BROWSER_SOCKET_DIR", &fx.env.socket_dir)
+            .output()
+            .expect("engine runs");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    run(&[
+        "open",
+        "data:text/html,<body style='margin:0'><input id=f style='position:absolute;left:0;top:0;width:100vw;height:50vh;font-size:40px'></body>",
+    ]);
+    run(&["stream", "disable"]);
+    let mut frame_req = request("GET", "/mobile/browser-live/frame", "phone");
+    frame_req.query.insert("session_id".into(), session.clone());
+    frame_req.query.insert("wait_ms".into(), "5000".into());
+    let frame = call(&fx.env, &frame_req);
+    assert_eq!(frame.status, 200, "{:?}", frame.body);
+    let (w, h) = (
+        frame.body["width"].as_f64().unwrap(),
+        frame.body["height"].as_f64().unwrap(),
+    );
+    let css = run(&["eval", "innerWidth + 'x' + innerHeight"]);
+    eprintln!("frame {w}x{h}, page {css}");
+    // The frame's size is page space: within a pixel of the real viewport
+    // (once measured, if the engine's metadata disagreed with the pixels).
+    let mut sized = (w, h);
+    for _ in 0..30 {
+        if css.trim_matches('"') == format!("{}x{}", sized.0, sized.1) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+        let again = call(&fx.env, &frame_req);
+        sized = (
+            again.body["width"].as_f64().unwrap_or(0.0),
+            again.body["height"].as_f64().unwrap_or(0.0),
+        );
+    }
+    assert_eq!(
+        css.trim_matches('"'),
+        format!("{}x{}", sized.0, sized.1),
+        "frame size is page space"
+    );
+    let (w, h) = sized;
+
+    let mut begin = request("POST", "/mobile/browser-takeover", "phone");
+    begin.body = json!({"sessionID": session});
+    let lease = call(&fx.env, &begin);
+    let lease_id = lease.body["leaseID"].as_str().unwrap().to_owned();
+    // A tap a quarter of the way down the frame: inside the field only if
+    // frame coordinates are page coordinates.
+    let (x, y) = (w / 2.0, h / 4.0);
+    // As a Mac sends it: press and release in separate requests. The press
+    // must go straight through (no focus check between press and release,
+    // which would turn clicks into slow presses and stall drag-selects);
+    // the release reports what took focus.
+    let mut input = request("POST", "/mobile/browser-live/input", "phone");
+    input.body = json!({"sessionID": session, "leaseID": lease_id, "events": [
+        {"kind":"pointer","action":"move","x":x,"y":y},
+        {"kind":"pointer","action":"down","x":x,"y":y,"button":"left","clicks":1}
+    ]});
+    let pressed_at = std::time::Instant::now();
+    let pressed = call(&fx.env, &input);
+    let press_took = pressed_at.elapsed();
+    assert_eq!(pressed.status, 200);
+    assert!(pressed.body.get("focus").is_none(), "{:?}", pressed.body);
+    assert!(
+        press_took < Duration::from_millis(60),
+        "press took {press_took:?}"
+    );
+    input.body = json!({"sessionID": session, "leaseID": lease_id, "events": [
+        {"kind":"pointer","action":"up","x":x,"y":y,"button":"left","clicks":1}
+    ]});
+    let released = call(&fx.env, &input);
+    assert_eq!(released.status, 200);
+    assert_eq!(released.body["focus"], "editable", "{:?}", released.body);
+    thread::sleep(Duration::from_millis(400));
+    let focused = run(&[
+        "eval",
+        "document.activeElement && document.activeElement.id",
+    ]);
+    input.body = json!({"sessionID": session, "leaseID": lease_id, "events": [
+        {"kind":"text","value":"hi there"}
+    ]});
+    assert_eq!(call(&fx.env, &input).status, 200);
+    let mut value = String::new();
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(150));
+        value = run(&["eval", "document.getElementById('f').value"]);
+        if value.contains("hi") {
+            break;
+        }
+    }
+    run(&["close"]);
+    assert!(
+        focused.contains('f'),
+        "the tap focused the field: {focused:?} (frame {w}x{h}, page {css})"
+    );
+    assert!(
+        value.contains("hi there"),
+        "typing reached the field: {value:?}"
+    );
+}
+
+#[test]
 fn frames_that_are_not_bounded_jpegs_are_never_served() {
     let session = format!("bad-{}", uuid::Uuid::new_v4().simple());
     let fx = fixture(&session);
@@ -597,7 +751,12 @@ fn frames_that_are_not_bounded_jpegs_are_never_served() {
         req.query.insert("wait_ms".into(), "3000".into());
         req.query.insert("profile".into(), profile.into());
         let body = call(&fx.env, &req).body;
-        assert_eq!(body["seq"], 1, "only the valid frame got a seq: {body}");
+        // Frame numbers are clock-seeded and only grow (they survive stream
+        // and Host restarts); the invalid frames were skipped, not served.
+        assert!(
+            body["seq"].as_u64().is_some_and(|seq| seq > 1_000_000),
+            "{body}"
+        );
         let data = body["jpegBase64"].as_str().expect("a frame");
         let jpeg = base64::engine::general_purpose::STANDARD
             .decode(data)

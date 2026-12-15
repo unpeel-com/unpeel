@@ -171,6 +171,20 @@ pub(crate) fn route_in(env: &Env, request: &ControllerRequest) -> Option<Control
                 .ok_or_else(|| fail(400, "events must be an array"))?;
             input(env, &id, &request.principal, lease, events)
         }),
+        ("POST", "/mobile/browser-takeover-dismiss") => body_session(request).and_then(|id| {
+            require_session(env, &id)?;
+            let request_id = request.body.get("requestID").and_then(Value::as_str);
+            let dismissed = dismiss_takeover_request_in(&env.session_dir(&id), request_id);
+            Ok(json!({ "dismissed": dismissed }))
+        }),
+        ("POST", "/mobile/browser-live/copy") => body_session(request).and_then(|id| {
+            let lease = request
+                .body
+                .get("leaseID")
+                .and_then(Value::as_str)
+                .ok_or_else(|| fail(400, "leaseID required"))?;
+            copy_selection(env, &id, &request.principal, lease)
+        }),
         _ => return None,
     };
     let (status, body) = match result {
@@ -267,21 +281,38 @@ fn frame(
 ) -> Result<Value, Failure> {
     require_session(env, session_id)?;
     mark_viewing(&env.session_dir(session_id));
-    let viewer = ensure_viewer(env, session_id)?;
-    viewer.touch();
     let deadline = Instant::now() + wait;
+    let mut attempts = 0;
+    let viewer = loop {
+        attempts += 1;
+        let viewer = ensure_viewer(env, session_id)?;
+        viewer.touch();
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let retry = {
+            let shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+            let (shared, _) = viewer
+                .changed
+                .wait_timeout_while(shared, remaining, |state| {
+                    state.closed.is_none()
+                        && state
+                            .latest
+                            .as_ref()
+                            .is_none_or(|frame| frame.seq <= after_seq)
+                        && Instant::now() < deadline
+                })
+                .unwrap_or_else(|p| p.into_inner());
+            shared.restarting && shared.latest.is_none() && attempts < 3
+        };
+        // The Host restarted the stream for a first frame: wait on the new one.
+        if retry {
+            drop_viewer(session_id, &viewer);
+            // Give the restarted stream a moment to publish its new port.
+            thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        break viewer;
+    };
     let shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
-    let (shared, _) = viewer
-        .changed
-        .wait_timeout_while(shared, wait, |state| {
-            state.closed.is_none()
-                && state
-                    .latest
-                    .as_ref()
-                    .is_none_or(|frame| frame.seq <= after_seq)
-                && Instant::now() < deadline
-        })
-        .unwrap_or_else(|p| p.into_inner());
     let lease = live_lease(env, session_id);
     let takeover = lease.as_ref().map(Lease::public_json);
     let request = read_request(&env.session_dir(session_id));
@@ -474,7 +505,107 @@ fn input(
             "the browser connection closed",
         ));
     }
+    // After a click, say what has focus so a phone can raise its keyboard
+    // for a text field (and only then). Checked after the release, never
+    // between press and release: a pause there turns a click into a slow
+    // press and stalls a drag-to-select.
+    let clicked = messages
+        .iter()
+        .any(|m| m.get("eventType").and_then(Value::as_str) == Some("mouseReleased"));
+    if clicked {
+        thread::sleep(Duration::from_millis(60));
+        let focus = engine_eval(env, session_id, FOCUS_SCRIPT)
+            .and_then(|out| parse_eval_string(&out))
+            .filter(|f| matches!(f.as_str(), "editable" | "frame" | "none"))
+            .unwrap_or_else(|| "unknown".to_owned());
+        return Ok(json!({ "accepted": events.len(), "focus": focus }));
+    }
     Ok(json!({ "accepted": events.len() }))
+}
+
+/// What has keyboard focus: a text field (`editable`), an embedded frame
+/// whose contents the page cannot see (`frame`), or nothing typeable.
+const FOCUS_SCRIPT: &str = "(() => { const a = document.activeElement; \
+    if (!a || a === document.body) return 'none'; \
+    if (a.tagName === 'IFRAME' || a.tagName === 'FRAME') return 'frame'; \
+    if (a.isContentEditable || a.tagName === 'TEXTAREA') return 'editable'; \
+    if (a.tagName === 'INPUT') return ['button','checkbox','radio','submit','reset','file','image','range','color','hidden'] \
+        .includes((a.type || '').toLowerCase()) ? 'none' : 'editable'; \
+    return 'none'; })()";
+
+/// Forces one repaint (a 1px, nearly transparent element for two frames)
+/// so the screencast sends a frame of a still page.
+const REPAINT_SCRIPT: &str = "(() => { const d = document.createElement('div'); \
+    d.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.01;pointer-events:none'; \
+    document.documentElement.appendChild(d); \
+    requestAnimationFrame(() => requestAnimationFrame(() => d.remove())); return 1; })()";
+
+/// The least time between two Host restarts of one Session's stream.
+const RESTART_SPACING: Duration = Duration::from_secs(30);
+
+/// Whether the Host may restart this Session's stream now (and, if so,
+/// records that it did).
+fn restart_allowed(session_id: &str) -> bool {
+    static LAST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    let mut last = LAST
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let now = Instant::now();
+    if last
+        .get(session_id)
+        .is_some_and(|at| now.duration_since(*at) < RESTART_SPACING)
+    {
+        return false;
+    }
+    last.insert(session_id.to_owned(), now);
+    true
+}
+
+/// How long a viewer on an already-running stream waits for a first frame
+/// before the Host restarts the screencast.
+const FIRST_FRAME_GRACE: Duration = Duration::from_millis(1_500);
+
+/// The most text one copy returns, in characters.
+const MAX_COPY_CHARS: usize = 65_536;
+
+/// The page's selected text, or the focused field's selection; never a
+/// password field's. Runs in the page's main frame.
+const COPY_SELECTION_SCRIPT: &str = "(() => { const a = document.activeElement; \
+    if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') && a.type !== 'password' \
+        && typeof a.selectionStart === 'number' && a.selectionEnd > a.selectionStart) \
+        return a.value.substring(a.selectionStart, a.selectionEnd); \
+    return String(window.getSelection() || ''); })()";
+
+/// `POST /mobile/browser-live/copy` (capability `browser.copy`): the text
+/// the person in control selected, for their own clipboard. Lease holder
+/// only, like input.
+fn copy_selection(
+    env: &Env,
+    session_id: &str,
+    principal: &ControllerPrincipal,
+    lease_id: &str,
+) -> Result<Value, Failure> {
+    require_session(env, session_id)?;
+    let Some(lease) = live_lease(env, session_id) else {
+        return Err(fail_code(409, "control_not_held", "take control first"));
+    };
+    if lease.lease_id != lease_id || lease.holder != principal_key(principal) {
+        return Err(fail_code(409, "control_not_held", "take control first"));
+    }
+    let out = engine_eval(env, session_id, COPY_SELECTION_SCRIPT)
+        .ok_or_else(|| fail_code(503, "browser_unreachable", "couldn't read the selection"))?;
+    let text = parse_eval_string(&out).unwrap_or_default();
+    let text: String = text.chars().take(MAX_COPY_CHARS).collect();
+    Ok(json!({ "text": text }))
+}
+
+/// The engine prints an `eval` string result JSON-quoted.
+fn parse_eval_string(out: &str) -> Option<String> {
+    let trimmed = out.trim();
+    serde_json::from_str::<String>(trimmed)
+        .ok()
+        .or_else(|| (!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
 // ---------------------------------------------------------------------------
@@ -931,6 +1062,43 @@ pub fn clear_takeover_request(session_id: &str, request_id: &str) {
     }
 }
 
+/// A person declined the agent's request (`POST
+/// /mobile/browser-takeover-dismiss`, capability `browser.takeover.dismiss`).
+/// With a `request_id`, only that request; returns whether one was removed.
+fn dismiss_takeover_request_in(dir: &Path, request_id: Option<&str>) -> bool {
+    let Some(current) = read_request(dir) else {
+        return false;
+    };
+    let current_id = current.get("requestID").and_then(Value::as_str);
+    if request_id.is_some() && request_id != current_id {
+        return false;
+    }
+    std::fs::remove_file(dir.join(REQUEST_FILE)).is_ok()
+}
+
+/// Whether the agent's request `request_id` is still open (not dismissed by
+/// a person, not replaced).
+pub fn takeover_request_still_open(session_id: &str, request_id: &str) -> bool {
+    valid_session_id(session_id)
+        && read_request(&crate::session_host::session_dir(session_id))
+            .and_then(|value| value.get("requestID")?.as_str().map(str::to_owned))
+            .as_deref()
+            == Some(request_id)
+}
+
+/// A live control lease taken at or after `since_ms` (a takeover answering
+/// a request, not a leftover lease from before it).
+pub fn takeover_held_since(session_id: &str, since_ms: u64) -> bool {
+    valid_session_id(session_id)
+        && read_lease_at(&crate::session_host::session_dir(session_id).join(LEASE_FILE))
+            .is_some_and(|lease| lease.expires_at_ms > unix_ms() && lease.started_at_ms >= since_ms)
+}
+
+/// Milliseconds since the Unix epoch.
+pub fn now_unix_ms() -> u64 {
+    unix_ms()
+}
+
 /// Browser MCP's write gate: true while a person holds a live control lease
 /// on this Session's browser.
 pub fn takeover_blocks_agent(session_id: &str) -> bool {
@@ -994,6 +1162,33 @@ fn daemon_pid(env: &Env, session_id: &str) -> Option<i32> {
 /// only; it never runs the engine (which could spawn a daemon).
 pub fn browser_open(session_id: &str) -> bool {
     valid_session_id(session_id) && daemon_pid(&Env::host(), session_id).is_some()
+}
+
+/// Marker touched on every agent browser action (`browser-active`).
+const ACTIVE_MARKER: &str = "browser-active";
+
+/// How long after its last action the agent still counts as browsing.
+const BROWSING_WINDOW: Duration = Duration::from_secs(12);
+
+/// Record that the agent just acted in its browser.
+pub fn note_agent_browsing(session_id: &str) {
+    if valid_session_id(session_id) {
+        let _ = std::fs::write(
+            crate::session_host::session_dir(session_id).join(ACTIVE_MARKER),
+            unix_ms().to_string(),
+        );
+    }
+}
+
+/// The agent acted in its browser within the last few seconds. Published as
+/// the Session summary's additive `browserBusy` (Controllers animate their
+/// browser button).
+pub fn agent_browsing(session_id: &str) -> bool {
+    valid_session_id(session_id)
+        && std::fs::read_to_string(crate::session_host::session_dir(session_id).join(ACTIVE_MARKER))
+            .ok()
+            .and_then(|text| text.trim().parse::<u64>().ok())
+            .is_some_and(|at| unix_ms().saturating_sub(at) < BROWSING_WINDOW.as_millis() as u64)
 }
 
 /// The agent's open takeover request reason, if one is pending and fresh.
@@ -1100,6 +1295,24 @@ struct Shared {
     /// The seq whose compaction failed (served as the validated original).
     compact_failed: Option<u64>,
     viewport: Option<(u64, u64)>,
+    /// The page's real CSS viewport, measured from the engine when a frame's
+    /// metadata disagrees with the JPEG's own shape (the engine reports its
+    /// screencast cap, e.g. 1280x720, after the window was resized).
+    page_size: Option<(u64, u64)>,
+    /// A frame's metadata and pixels disagree: measure the page.
+    measure_wanted: bool,
+    measuring: bool,
+    measured_at: Option<Instant>,
+    /// The Host is restarting the engine's stream for a first frame: a
+    /// close now is not the browser closing.
+    restarting: bool,
+    /// The active tab's CDP target when the stream was first seen. The
+    /// engine's screencast stays on the tab it started on, so when the
+    /// active tab changes (a page opened in a new tab, the old one closed)
+    /// the Host restarts the stream to follow it.
+    active_target: Option<String>,
+    /// Set when the active tab moved; the pump restarts the stream.
+    retarget_wanted: bool,
     /// The active tab's top-level URL, from the engine's own `url`/`tabs`
     /// messages (CDP navigation state), sanitized.
     url: Option<String>,
@@ -1241,9 +1454,11 @@ fn current_viewer(session_id: &str, port: u16) -> Option<Arc<Viewer>> {
 }
 
 fn ensure_viewer(env: &Env, session_id: &str) -> Result<Arc<Viewer>, Failure> {
+    let mut reused_stream = true;
     let port = match engine_stream_port(env, session_id) {
         Some(port) => port,
         None if set_stream(env, session_id, true) => {
+            reused_stream = false;
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
                 if let Some(port) = engine_stream_port(env, session_id) {
@@ -1316,10 +1531,77 @@ fn ensure_viewer(env: &Env, session_id: &str) -> Result<Arc<Viewer>, Failure> {
     let pump_session = session_id.to_owned();
     let pump_env = env.clone();
     let lease_path = env.session_dir(session_id).join(LEASE_FILE);
+    let measure: Arc<dyn Fn() -> Option<(u64, u64)> + Send + Sync> = {
+        let env = env.clone();
+        let session_id = session_id.to_owned();
+        Arc::new(move || measure_page_size(&env, &session_id))
+    };
+    // The active tab moved: restart the screencast on it. The pump sees the
+    // old socket close and the next poll connects to the new stream.
+    let retarget: Arc<dyn Fn() + Send + Sync> = {
+        let env = env.clone();
+        let session_id = session_id.to_owned();
+        let viewer = Arc::clone(&viewer);
+        Arc::new(move || {
+            if !restart_allowed(&session_id) {
+                return;
+            }
+            set_stream(&env, &session_id, false);
+            set_stream(&env, &session_id, true);
+            viewer.close("following the active tab");
+            drop_viewer(&session_id, &viewer);
+        })
+    };
+    // A stream left running (say, by a Host that restarted) already sent its
+    // frames, and a static page sends no more: restart the screencast so this
+    // viewer gets a first frame. The pump sees the old socket close and the
+    // next poll connects to the new stream.
+    // The engine's screencast only sends a frame when the page repaints,
+    // so a still page (a sign-in form) can leave a new viewer black. With
+    // no first frame after a moment, nudge a repaint (this also relaunches a
+    // Chrome that died under a live daemon); only if that fails too,
+    // restart the stream, at most once per RESTART_SPACING per Session so a
+    // page that never paints cannot put the stream in a restart loop.
+    {
+        let kick_viewer = Arc::clone(&viewer);
+        let kick_env = env.clone();
+        let kick_session = session_id.to_owned();
+        let _ = thread::Builder::new()
+            .name("browser-live-kick".into())
+            .spawn(move || {
+                let waiting = |viewer: &Viewer| {
+                    !viewer.is_closed()
+                        && viewer
+                            .shared
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .latest
+                            .is_none()
+                };
+                thread::sleep(FIRST_FRAME_GRACE);
+                if !waiting(&kick_viewer) {
+                    return;
+                }
+                let _ = engine_eval(&kick_env, &kick_session, REPAINT_SCRIPT);
+                thread::sleep(FIRST_FRAME_GRACE);
+                if !reused_stream || !waiting(&kick_viewer) || !restart_allowed(&kick_session) {
+                    return;
+                }
+                kick_viewer
+                    .shared
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .restarting = true;
+                set_stream(&kick_env, &kick_session, false);
+                set_stream(&kick_env, &kick_session, true);
+                kick_viewer.close("restarting the browser stream");
+                drop_viewer(&kick_session, &kick_viewer);
+            });
+    }
     thread::Builder::new()
         .name(format!("browser-live-{session_id}"))
         .spawn(move || {
-            pump(&pump_viewer, reader, &lease_path);
+            pump(&pump_viewer, reader, &lease_path, &measure, &retarget);
             drop_viewer(&pump_session, &pump_viewer);
             // Nobody is watching any more: take the socket down.
             if pump_viewer.closed_reason().as_deref() == Some("idle")
@@ -1336,7 +1618,13 @@ fn ensure_viewer(env: &Env, session_id: &str) -> Result<Arc<Viewer>, Failure> {
 
 /// Reads engine messages until the socket closes or every viewer has gone
 /// idle with no live lease.
-fn pump(viewer: &Arc<Viewer>, mut reader: TcpStream, lease_path: &Path) {
+fn pump(
+    viewer: &Arc<Viewer>,
+    mut reader: TcpStream,
+    lease_path: &Path,
+    measure: &Arc<dyn Fn() -> Option<(u64, u64)> + Send + Sync>,
+    retarget: &Arc<dyn Fn() + Send + Sync>,
+) {
     let _ = reader.set_read_timeout(Some(Duration::from_secs(2)));
     let mut seq: u64 = 0;
     loop {
@@ -1378,9 +1666,172 @@ fn pump(viewer: &Arc<Viewer>, mut reader: TcpStream, lease_path: &Path) {
                     continue;
                 };
                 apply_engine_message(viewer, &value, &mut seq);
+                maybe_measure(viewer, measure);
+                let retarget_now = {
+                    let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+                    let wanted = std::mem::take(&mut shared.retarget_wanted);
+                    if wanted {
+                        // Clients keep the last frame while the new
+                        // stream starts.
+                        shared.restarting = true;
+                    }
+                    wanted
+                };
+                if retarget_now {
+                    let retarget = Arc::clone(retarget);
+                    let _ = thread::Builder::new()
+                        .name("browser-live-retarget".into())
+                        .spawn(move || retarget());
+                }
             }
             ServerMessage::Other => {}
         }
+    }
+}
+
+/// Whether two sizes have the same shape (within 2%).
+/// The next frame number. Numbers only grow, across stream restarts and
+/// Host restarts (seeded from the clock), so a client polling "after seq N"
+/// never misses the frames of a restarted stream.
+fn next_frame_seq() -> u64 {
+    static NEXT: std::sync::OnceLock<std::sync::atomic::AtomicU64> = std::sync::OnceLock::new();
+    NEXT.get_or_init(|| std::sync::atomic::AtomicU64::new(unix_ms().saturating_mul(1_000)))
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1
+}
+
+fn same_aspect(a: (u64, u64), b: (u64, u64)) -> bool {
+    if a.0 == 0 || a.1 == 0 || b.0 == 0 || b.1 == 0 {
+        return false;
+    }
+    let ra = a.0 as f64 / a.1 as f64;
+    let rb = b.0 as f64 / b.1 as f64;
+    (ra / rb - 1.0).abs() < 0.02
+}
+
+/// The page-space size a frame covers, which Controllers map input into.
+/// The engine's metadata is right until the window is resized; then it
+/// keeps reporting its screencast cap while the JPEG shows the real page.
+/// A disagreement asks the pump to measure the page; until a measurement
+/// with the JPEG's shape lands, the JPEG's own size at least has the right
+/// shape.
+fn frame_page_size(reported: (u64, u64), jpeg: (u64, u64), shared: &mut Shared) -> (u64, u64) {
+    if same_aspect(reported, jpeg) {
+        return reported;
+    }
+    if let Some(measured) = shared.page_size.filter(|m| same_aspect(*m, jpeg)) {
+        return measured;
+    }
+    shared.measure_wanted = true;
+    jpeg
+}
+
+/// Measure the page's CSS viewport through the engine (`innerWidth` x
+/// `innerHeight`).
+fn measure_page_size(env: &Env, session_id: &str) -> Option<(u64, u64)> {
+    parse_page_size(&engine_eval(
+        env,
+        session_id,
+        "innerWidth + 'x' + innerHeight",
+    )?)
+}
+
+/// Runs one `eval` in the Session's running browser, bounded to 10 s.
+/// Never starts a daemon.
+fn engine_eval(env: &Env, session_id: &str, script: &str) -> Option<String> {
+    let home = env.engine_home.as_ref()?;
+    daemon_pid(env, session_id)?;
+    let engine = crate::browser_engine::resolve(home).ok()?;
+    let mut child = std::process::Command::new(engine)
+        .args(["eval", script])
+        .env("AGENT_BROWSER_NATIVE", "1")
+        .env("AGENT_BROWSER_SESSION", format!("unpeel-{session_id}"))
+        .env("AGENT_BROWSER_SOCKET_DIR", &env.socket_dir)
+        .env("NO_COLOR", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    // Read on a thread so a large answer never blocks the child on a full pipe.
+    let reader = thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = io::Read::take(&mut stdout, 1 << 20).read_to_end(&mut out);
+        out
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let out = reader.join().ok()?;
+    ok.then(|| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Parses the engine's `eval` answer, e.g. `"1343x848"` (JSON-quoted).
+fn parse_page_size(out: &str) -> Option<(u64, u64)> {
+    let text = out.trim().trim_matches('"');
+    let (w, h) = text.split_once('x')?;
+    let (w, h) = (w.trim().parse::<u64>().ok()?, h.trim().parse::<u64>().ok()?);
+    ((1..=16_384).contains(&w) && (1..=16_384).contains(&h)).then_some((w, h))
+}
+
+/// Starts one background measurement when a frame asked for it, at most
+/// once a second.
+fn maybe_measure(
+    viewer: &Arc<Viewer>,
+    measure: &Arc<dyn Fn() -> Option<(u64, u64)> + Send + Sync>,
+) {
+    {
+        let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+        let recent = shared
+            .measured_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        if !shared.measure_wanted || shared.measuring || recent {
+            return;
+        }
+        shared.measure_wanted = false;
+        shared.measuring = true;
+        shared.measured_at = Some(Instant::now());
+    }
+    let viewer = Arc::clone(viewer);
+    let measure = Arc::clone(measure);
+    let spawned = thread::Builder::new()
+        .name("browser-live-measure".into())
+        .spawn({
+            let viewer = Arc::clone(&viewer);
+            move || {
+                let size = measure();
+                let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+                shared.measuring = false;
+                if size.is_some() {
+                    shared.page_size = size;
+                    // Re-label the frame already served so a poller that
+                    // has it maps input into the measured space too.
+                    if let (Some(size), Some(latest)) = (size, shared.latest.as_mut()) {
+                        if same_aspect(size, (latest.width, latest.height)) {
+                            latest.width = size.0;
+                            latest.height = size.1;
+                            shared.viewport = Some(size);
+                        }
+                    }
+                }
+            }
+        });
+    if spawned.is_err() {
+        viewer
+            .shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .measuring = false;
     }
 }
 
@@ -1399,9 +1850,9 @@ fn apply_engine_message(viewer: &Viewer, value: &Value, seq: &mut u64) {
             let Ok(jpeg) = base64::engine::general_purpose::STANDARD.decode(data) else {
                 return;
             };
-            if compact::validate_jpeg(&jpeg).is_none() {
+            let Some((jpeg_w, jpeg_h)) = compact::validate_jpeg(&jpeg) else {
                 return;
-            }
+            };
             let metadata = value.get("metadata");
             let dim = |key: &str| {
                 metadata
@@ -1411,20 +1862,26 @@ fn apply_engine_message(viewer: &Viewer, value: &Value, seq: &mut u64) {
                     .map(|v| v.clamp(0.0, 16_384.0) as u64)
                     .unwrap_or(0)
             };
-            *seq += 1;
+            *seq = next_frame_seq();
+            let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+            let (width, height) = frame_page_size(
+                (dim("deviceWidth"), dim("deviceHeight")),
+                (jpeg_w as u64, jpeg_h as u64),
+                &mut shared,
+            );
             let frame = Frame {
                 seq: *seq,
                 jpeg_base64: data.to_owned(),
-                width: dim("deviceWidth"),
-                height: dim("deviceHeight"),
+                width,
+                height,
             };
             {
-                let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
                 if frame.width > 0 {
                     shared.viewport = Some((frame.width, frame.height));
                 }
                 shared.latest = Some(frame);
             }
+            drop(shared);
             viewer.changed.notify_all();
         }
         Some("status") => {
@@ -1457,6 +1914,17 @@ fn apply_engine_message(viewer: &Viewer, value: &Value, seq: &mut u64) {
                 .and_then(Value::as_str)
                 .and_then(sanitize_page_url);
             set_page_url(viewer, url);
+            if let Some(target) = active
+                .and_then(|tab| tab.get("targetId"))
+                .and_then(Value::as_str)
+            {
+                let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+                match shared.active_target.as_deref() {
+                    Some(seen) if seen != target => shared.retarget_wanted = true,
+                    Some(_) => {}
+                    None => shared.active_target = Some(target.to_owned()),
+                }
+            }
         }
         _ => {}
     }

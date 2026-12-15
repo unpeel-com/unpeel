@@ -320,7 +320,11 @@ Host kinds and every transport carry it).
   declares `reason` and `wait_seconds` (its schema is closed; a test checks
   every action's parameters are declared). The live views show the reason with a Take over button
   (`takeoverRequest` in the frame/state replies). The agent is told to
-  re-snapshot afterwards; it never asks for passwords in chat. The worker
+  re-snapshot afterwards; it never asks for passwords in chat. Only a lease
+  taken after the request answers it (`takeover_held_since`), so a leftover
+  lease never reads as "took over and returned". The wait reports "waiting
+  for a person" / "a person has control" as MCP progress or task status, and
+  can run as an MCP task (see `sessions-mcp.md`). The worker
   notifies only for a request file that exists and is under 60 s old, shows
   the file's reason (not the POST body's), and notifies at most once per
   request id and once per 30 s per Session. Every reason — from the tool,

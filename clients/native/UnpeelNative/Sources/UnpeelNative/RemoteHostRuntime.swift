@@ -1038,6 +1038,13 @@ final class RemoteHostRuntime: ObservableObject {
     /// Focus a visible in-memory pane without changing the pane group's
     /// representative sidebar selection. Used by its collapsed runtime marks.
     @discardableResult
+    /// The already-built remote pane for a Session, if any; never creates
+    /// one (Artifacts pastes into it only while it exists).
+    func existingTerminalPane(for sessionID: String) -> RemoteGhosttyTerminalPane? {
+        guard let key = paneKey(for: sessionID) else { return nil }
+        return paneCache.existingPane(for: key)
+    }
+
     func focusTerminalPane(_ sessionID: String) -> Bool {
         guard terminalSessionIsPresented(sessionID),
               let pane = terminalPane(for: sessionID)

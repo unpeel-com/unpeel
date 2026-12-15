@@ -21,6 +21,7 @@ pub mod control;
 pub mod direct_path;
 pub mod driver;
 pub mod hook_listener;
+mod keep_awake;
 pub mod local_gateway;
 pub mod mobile;
 pub mod notifications;
