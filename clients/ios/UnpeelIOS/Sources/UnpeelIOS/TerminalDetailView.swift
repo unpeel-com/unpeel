@@ -188,7 +188,10 @@ struct TerminalDetailView: View {
                     // Browser and Artifacts float inside the terminal's top
                     // right corner, under the bar; the takeover card takes
                     // the corner while it is up.
-                    if store.browserAskCardSessionID != session.id {
+                    // Hidden only while the takeover card is actually up: the
+                    // card's session id can outlive the request it showed.
+                    if store.browserAskCardSessionID != session.id
+                        || store.selectedBrowserTakeoverReason == nil {
                         TerminalCornerButtons(store: store, session: session)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             // Just under the bar (same safe-area frame as

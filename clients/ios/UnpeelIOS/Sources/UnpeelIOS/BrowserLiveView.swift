@@ -77,6 +77,15 @@ struct BrowserLiveView: View {
     /// Long-press drag selects text with the real mouse.
     @State private var selecting = false
     @State private var lastSelectPoint: CGPoint?
+    /// What the current touch turned out to be; nil between touches.
+    @State private var touchMode: StageTouchMode?
+    /// Fires the long press that starts a selection.
+    @State private var longPressTask: Task<Void, Never>?
+    @State private var lastTouchLocation: CGPoint?
+    /// Where the current touch began. A cancelled touch (the keyboard
+    /// appearing, a system gesture) never reports its end, so a different
+    /// start point is how the next touch is recognized as new.
+    @State private var touchStart: CGPoint?
     @State private var copying = false
     @State private var copyNote: String?
     /// The phone keyboard types straight into the page.
@@ -271,7 +280,7 @@ struct BrowserLiveView: View {
         case .closed: return "Browser closed"
         case let .failed(message): return message
         case .live:
-            if inControl { return "You're in control" }
+            if inControl { return "You're in control · close to hand back" }
             if heldElsewhere { return "Another device has control" }
             return "Watching live"
         }
@@ -359,18 +368,9 @@ struct BrowserLiveView: View {
                     .labelStyle(.iconOnly)
                     .buttonBorderShape(.circle)
                     .tint(Color(uiColor: .systemGray))
+                    // No Return button: closing the sheet hands control
+                    // back to the agent (onDisappear).
                     Spacer(minLength: 0)
-                    Button {
-                        Task { await toggleControl() }
-                    } label: {
-                        Text("Return")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 6)
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .disabled(changingControl)
-                    .accessibilityLabel("Return control to the agent")
                 }
                 .controlSize(.regular)
             }
@@ -399,7 +399,7 @@ struct BrowserLiveView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(inControl ? .gray : .orange)
-                .disabled(changingControl || status != .live || (heldElsewhere && !inControl))
+                .disabled(changingControl || status != .live)
             }
         }
         .padding(.horizontal, 16)
@@ -468,71 +468,130 @@ struct BrowserLiveView: View {
                     }
                 }
             }
-        let select = LongPressGesture(minimumDuration: 0.35)
-            .sequenced(before: DragGesture(minimumDistance: 0))
+        // One touch handler decides what a touch is, instead of a tap, a
+        // long press and a drag competing (SwiftUI only let the tap through
+        // after the long press gave up, so quick taps were often lost):
+        // still and short = click, moved past 8 points = scroll/pan, still
+        // for 0.35 s = select.
+        let touch = DragGesture(minimumDistance: 0)
             .onChanged { value in
-                guard inControl, !pinching, case let .second(true, drag?) = value else { return }
-                guard let point = pagePoint(stageZoom.unzoomed(drag.location, in: stage), stage) else { return }
-                if !selecting {
-                    selecting = true
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    send([
-                        .pointer(.move, x: point.x, y: point.y),
-                        .pointer(.down, x: point.x, y: point.y, button: "left", clicks: 1),
-                    ])
-                } else if inputQueue.count < 4 {
-                    send([.pointer(.move, x: point.x, y: point.y, button: "left")])
-                }
-                lastSelectPoint = point
-            }
-            .onEnded { _ in
-                guard selecting else { return }
-                selecting = false
-                if let point = lastSelectPoint {
-                    send([.pointer(.up, x: point.x, y: point.y, button: "left", clicks: 1)])
-                }
-                lastSelectPoint = nil
-            }
-        let tap = SpatialTapGesture()
-            .onEnded { value in
-                guard inControl,
-                      let point = pagePoint(stageZoom.unzoomed(value.location, in: stage), stage)
-                else { return }
-                send(RemoteBrowserInputEvent.click(x: point.x, y: point.y))
-                lastTapPoint = value.location
-                // The keyboard follows the page's focus (the input reply
-                // says what the click focused).
-                
-            }
-        let drag = DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                guard !pinching, !selecting else { return }
-                if stageZoom.scale > 1.01 || covered {
-                    if !panning {
-                        panning = true
-                        zoomAtGestureStart = stageZoom
-                    }
-                    stageZoom = zoomAtGestureStart.panned(
-                        by: value.translation, in: stage, visibleHeight: visibleHeight
-                    )
+                if pinching {
+                    longPressTask?.cancel()
+                    touchMode = .cancelled
                     return
                 }
-                guard inControl else { return }
-                let previous = lastDragY ?? value.startLocation.y
-                lastDragY = value.location.y
-                // Finger up scrolls content down; convert view points to page
-                // pixels so a drag tracks the finger.
-                let scale = frameSize.height > 0
-                    ? frameSize.height / max(fittedHeight(stage), 1)
-                    : 1
-                pendingScroll += (previous - value.location.y) * scale
-                flushScroll(anchor: pagePoint(value.location, stage))
+                if touchMode == nil || touchStart != value.startLocation {
+                    if touchMode == .selecting {
+                        // The previous touch was cancelled mid-selection.
+                        selecting = false
+                        if let point = lastSelectPoint {
+                            send([.pointer(.up, x: point.x, y: point.y, button: "left", clicks: 1)])
+                        }
+                        lastSelectPoint = nil
+                    }
+                    touchStart = value.startLocation
+                    lastDragY = nil
+                    panning = false
+                    touchMode = .undecided
+                    longPressTask?.cancel()
+                    longPressTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(350))
+                        guard !Task.isCancelled, touchMode == .undecided, inControl, !pinching,
+                              let location = lastTouchLocation,
+                              let point = pagePoint(stageZoom.unzoomed(location, in: stage), stage)
+                        else { return }
+                        touchMode = .selecting
+                        selecting = true
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        send([
+                            .pointer(.move, x: point.x, y: point.y),
+                            .pointer(.down, x: point.x, y: point.y, button: "left", clicks: 1),
+                        ])
+                        lastSelectPoint = point
+                    }
+                }
+                lastTouchLocation = value.location
+                switch touchMode {
+                case .undecided:
+                    if hypot(value.translation.width, value.translation.height) > 8 {
+                        longPressTask?.cancel()
+                        touchMode = .dragging
+                        dragChanged(value, stage: stage, covered: covered, visibleHeight: visibleHeight)
+                    }
+                case .dragging:
+                    dragChanged(value, stage: stage, covered: covered, visibleHeight: visibleHeight)
+                case .selecting:
+                    guard let point = pagePoint(stageZoom.unzoomed(value.location, in: stage), stage)
+                    else { return }
+                    if inputQueue.count < 4 {
+                        send([.pointer(.move, x: point.x, y: point.y, button: "left")])
+                    }
+                    lastSelectPoint = point
+                case .cancelled, nil:
+                    break
+                }
             }
-            .onEnded { _ in
-                lastDragY = nil
-                panning = false
+            .onEnded { value in
+                longPressTask?.cancel()
+                defer {
+                    touchMode = nil
+                    touchStart = nil
+                    lastTouchLocation = nil
+                }
+                switch touchMode {
+                case .undecided:
+                    // A tap: click where the finger lifted.
+                    guard inControl, !pinching,
+                          let point = pagePoint(stageZoom.unzoomed(value.location, in: stage), stage)
+                    else { return }
+                    send(RemoteBrowserInputEvent.click(x: point.x, y: point.y))
+                    lastTapPoint = value.location
+                    // The keyboard follows the page's focus (the input reply
+                    // says what the click focused).
+                case .selecting:
+                    selecting = false
+                    if let point = lastSelectPoint {
+                        send([.pointer(.up, x: point.x, y: point.y, button: "left", clicks: 1)])
+                    }
+                    lastSelectPoint = nil
+                case .dragging:
+                    lastDragY = nil
+                    panning = false
+                case .cancelled, nil:
+                    break
+                }
             }
-        return pinch.simultaneously(with: select.exclusively(before: tap.exclusively(before: drag)))
+        return pinch.simultaneously(with: touch)
+    }
+
+    /// A drag pans a zoomed (or keyboard-covered) stage, else scrolls the
+    /// page while in control.
+    private func dragChanged(
+        _ value: DragGesture.Value,
+        stage: CGSize,
+        covered: Bool,
+        visibleHeight: CGFloat
+    ) {
+        if stageZoom.scale > 1.01 || covered {
+            if !panning {
+                panning = true
+                zoomAtGestureStart = stageZoom
+            }
+            stageZoom = zoomAtGestureStart.panned(
+                by: value.translation, in: stage, visibleHeight: visibleHeight
+            )
+            return
+        }
+        guard inControl else { return }
+        let previous = lastDragY ?? value.startLocation.y
+        lastDragY = value.location.y
+        // Finger up scrolls content down; convert view points to page
+        // pixels so a drag tracks the finger.
+        let scale = frameSize.height > 0
+            ? frameSize.height / max(fittedHeight(stage), 1)
+            : 1
+        pendingScroll += (previous - value.location.y) * scale
+        flushScroll(anchor: pagePoint(value.location, stage))
     }
 
     private func copySelection() async {
@@ -634,7 +693,8 @@ struct BrowserLiveView: View {
             return
         }
         do {
-            lease = try await client.beginBrowserTakeover(sessionID: sessionID)
+            lease = try await client.beginBrowserTakeover(sessionID: sessionID, force: true)
+            heldElsewhere = false
             inputError = nil
         } catch let error as RemoteMacClientError where error.statusCode == 409 {
             heldElsewhere = error.serverMessage?.contains("another Controller") == true
@@ -964,4 +1024,9 @@ private extension RemoteBrowserInputEvent {
         if case .pointer(.up, _, _, _, _, _, _, _) = self { return true }
         return false
     }
+}
+
+/// What a touch on the live browser stage turned out to be.
+enum StageTouchMode: Equatable {
+    case undecided, dragging, selecting, cancelled
 }

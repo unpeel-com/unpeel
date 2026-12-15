@@ -278,7 +278,9 @@ final class BrowserLiveModel: ObservableObject {
 
     // MARK: Control
 
-    func takeOver() async {
+    /// `force` takes control from another device (a person's explicit Take
+    /// over); renewals never force, so they cannot steal it back.
+    func takeOver(force: Bool = true) async {
         guard canTakeOver, !isChangingControl else { return }
         isChangingControl = true
         defer { isChangingControl = false }
@@ -286,7 +288,8 @@ final class BrowserLiveModel: ObservableObject {
         do {
             let body = try JSONEncoder().encode(RemoteBrowserTakeoverRequest(
                 sessionID: sessionID,
-                leaseSeconds: Self.leaseSeconds
+                leaseSeconds: Self.leaseSeconds,
+                force: force ? true : nil
             ))
             let data = try await perform(
                 "browserTakeover",
@@ -331,7 +334,7 @@ final class BrowserLiveModel: ObservableObject {
         guard let lease, mode == .controlling, !isChangingControl else { return }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         guard lease.expiresAtUnixMs - now < Self.renewWindowMs else { return }
-        Task { [weak self] in await self?.takeOver() }
+        Task { [weak self] in await self?.takeOver(force: false) }
     }
 
     // MARK: Input

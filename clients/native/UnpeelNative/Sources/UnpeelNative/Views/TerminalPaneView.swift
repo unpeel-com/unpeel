@@ -1139,7 +1139,9 @@ struct TerminalPaneContainer: View {
                         askReason: store.sessionBrowserTakeoverReason(entry.id)
                     )
                     .padding(.top, 8)
-                    .padding(.trailing, 10)
+                    // Beside the corner button stack, never over it, so the
+                    // Browser button that opened the card stays clickable.
+                    .padding(.trailing, 10 + PaneCornerGlassButton<EmptyView>.diameter + 8)
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
@@ -1452,17 +1454,6 @@ struct TerminalPaneContainer: View {
                             onFitToDesktop: { store.clearPhoneResizeOverride(for: entry.id) }
                         )
                     }
-                    // Browser Live: a browser-window button while this
-                    // Session's agent browser is running, with a dropdown
-                    // (thumbnail, Take over, Open browser). Always visible,
-                    // not hover-gated, and dotted while the agent asks.
-                    if let id = entry?.id, store.sessionHasOpenBrowser(id) {
-                        BrowserPaneButton(
-                            store: store,
-                            sessionID: id,
-                            askReason: store.sessionBrowserTakeoverReason(id)
-                        )
-                    }
                     // Same verbs as Session ▸ Split Pane Right (⌘D) / Down
                     // (⌘⇧D): empty launcher splitting THIS pane. Hidden when
                     // those menu items would be disabled (remote, full group,
@@ -1569,36 +1560,33 @@ struct TerminalPaneContainer: View {
 
     // MARK: Corner controls
 
-    /// A pane whose Session hosts a recognized agent occupant, or was
-    /// launched as one — never a plain shell. Only these panes get the
-    /// top-right corner controls.
-    private func isAgentTerminal(_ entry: SessionEntry) -> Bool {
-        entry.activeRuntimeID != nil
-            || SetupTool.detect(in: entry.command) != nil
-    }
-
-    /// Gallery access stays over the terminal. Presence and shared-grid fit
-    /// live together in the pane header, including for plain shell sessions.
+    /// The pane's top-right stack of round glass buttons, matching the
+    /// phone: Browser (only while the Session's agent browser is open; dotted
+    /// while the agent asks) above Artifacts. Artifacts shows on every
+    /// terminal pane where they are available — this Mac's own sessions, or
+    /// a Host advertising artifact list + read — the same in every scope.
     @ViewBuilder
     private func paneCornerControls(for entry: SessionEntry) -> some View {
-        if isAgentTerminal(entry), store.showSessionGallery {
-            if isOwnLocalScope {
-                SessionGalleryButton(sessionID: entry.id, cache: cache, ghost: true)
-                    .padding(.top, 4)
-                    .padding(.trailing, 6)
-            } else if RemoteArtifactSource.isSupported(by: store.remoteHostRuntime) {
-                // Another Host (or local workspace worker) that advertises
-                // artifact list + read: same button, fed over the protocol.
+        let remoteArtifacts = !isOwnLocalScope
+            && RemoteArtifactSource.isSupported(by: store.remoteHostRuntime)
+        VStack(spacing: 8) {
+            if store.sessionHasOpenBrowser(entry.id) {
+                BrowserPaneButton(
+                    store: store,
+                    sessionID: entry.id,
+                    askReason: store.sessionBrowserTakeoverReason(entry.id)
+                )
+            }
+            if isOwnLocalScope || remoteArtifacts {
                 SessionGalleryButton(
                     sessionID: entry.id,
                     cache: cache,
-                    ghost: true,
-                    remoteRuntime: store.remoteHostRuntime
+                    remoteRuntime: isOwnLocalScope ? nil : store.remoteHostRuntime
                 )
-                .padding(.top, 4)
-                .padding(.trailing, 6)
             }
         }
+        .padding(.top, 8)
+        .padding(.trailing, 10)
     }
 
     // MARK: Membership

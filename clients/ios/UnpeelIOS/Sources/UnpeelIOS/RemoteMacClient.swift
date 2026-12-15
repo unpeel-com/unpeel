@@ -603,11 +603,18 @@ public struct RemoteMacClient: Sendable {
     }
 
     /// Take (or renew) the exclusive control lease on the Session's browser.
-    public func beginBrowserTakeover(sessionID: String) async throws -> RemoteBrowserTakeoverLease {
+    /// `force` takes control from another device: only on a person's
+    /// explicit Take over, never on a renewal.
+    public func beginBrowserTakeover(
+        sessionID: String,
+        force: Bool = false
+    ) async throws -> RemoteBrowserTakeoverLease {
         let data = try await perform(
             path: "browser-takeover",
             method: "POST",
-            body: try encoder.encode(RemoteBrowserTakeoverRequest(sessionID: sessionID))
+            body: try encoder.encode(
+                RemoteBrowserTakeoverRequest(sessionID: sessionID, force: force ? true : nil)
+            )
         )
         return try decoder.decode(RemoteBrowserTakeoverLease.self, from: data)
     }

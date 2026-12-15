@@ -635,18 +635,6 @@ final class UnpeelStore: ObservableObject {
         )
     }
 
-    /// Whether the terminal title bar shows the session gallery chip and the
-    /// Session ▸ Take Screenshot… flow that feeds it (Appearance ▸ "Session
-    /// gallery"). Off by default — users with their own screenshot tooling
-    /// keep a plain title bar. Desktop-only: the phone gallery and the
-    /// artifact dirs it reads are unaffected.
-    @Published var showSessionGallery: Bool {
-        didSet {
-            guard oldValue != showSessionGallery else { return }
-            AppDefaults.shared.set(showSessionGallery, forKey: Self.showSessionGalleryKey)
-        }
-    }
-
     /// Whether provider-created linked worktrees — the checkouts Claude
     /// Code, Conductor, and similar tools mint for themselves — are adopted
     /// into the sidebar as child folders (Settings ▸ Worktrees). Off by
@@ -1710,7 +1698,6 @@ final class UnpeelStore: ObservableObject {
     static let selectedSessionKey = "unpeel.native.selectedSession"
     static let expandedProjectsKey = "unpeel.native.expandedProjects"
     static let menuAttentionDetectionKey = "unpeel.native.menuAttentionDetection"
-    static let showSessionGalleryKey = "unpeel.native.showSessionGallery"
     /// Historical key spelling: the setting used to live on Settings ▸
     /// Workspaces as "Show agent workspaces". The UI is now Settings ▸
     /// Worktrees; the persisted key is load-bearing.
@@ -1740,7 +1727,6 @@ final class UnpeelStore: ObservableObject {
         remoteHostStore = RemoteHostStore(localHostID: localHostID)
         sidebarCollapsed = AppDefaults.shared.bool(forKey: Self.sidebarCollapsedKey)
         menuAttentionDetectionEnabled = Self.resolveMenuAttentionDetection()
-        showSessionGallery = AppDefaults.shared.bool(forKey: Self.showSessionGalleryKey)
         showAgentWorktrees = AppDefaults.shared.bool(forKey: Self.showAgentWorkspacesKey)
         commandTAction = CommandTAction(
             rawValue: AppDefaults.shared.string(forKey: Self.commandTActionKey) ?? ""

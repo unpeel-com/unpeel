@@ -2,7 +2,7 @@
 //  BrowserPanePeek.swift
 //  UnpeelNative
 //
-//  The pane-header browser button and its top-right card: a live thumbnail of the
+//  The pane's round glass browser button (top of its corner stack) and its card: a live thumbnail of the
 //  Session's agent browser, the agent's "please take over" reason when it
 //  asked, and Take over / Open browser. The button carries an orange dot
 //  while the agent is asking. The thumbnail asks the Host for compact frames
@@ -20,37 +20,25 @@ struct BrowserPaneButton: View {
     let sessionID: String
     /// The agent's pending takeover request, if any.
     let askReason: String?
-    @State private var hovering = false
 
     var body: some View {
-        let isOpen = store.browserPeekSessionID == sessionID
-        Button {
-            withAnimation(.easeOut(duration: 0.12)) { store.toggleBrowserPeek(sessionID) }
-        } label: {
+        PaneCornerGlassButton(
+            help: askReason == nil ? "Agent browser" : "The agent needs you in its browser",
+            isActive: store.browserPeekSessionID == sessionID,
+            action: {
+                withAnimation(.easeOut(duration: 0.12)) { store.toggleBrowserPeek(sessionID) }
+            }
+        ) {
             ChromeIconView(icon: .browserWindow, size: 14)
-                .foregroundStyle(
-                    hovering || isOpen ? Theme.foreground : Theme.foreground.opacity(0.75)
-                )
-                .frame(width: 26, height: Theme.sessionRowHeight)
                 .overlay(alignment: .topTrailing) {
                     if askReason != nil {
                         Circle()
                             .fill(Color.orange)
                             .frame(width: 7, height: 7)
-                            .offset(x: -4, y: 5)
+                            .offset(x: 3, y: -2)
                     }
                 }
-                .background {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(hovering || isOpen ? Theme.hoverRow : .clear)
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .onHover { hovering = $0 }
-        .help(askReason == nil ? "Agent browser" : "The agent needs you in its browser")
-        .accessibilityLabel(askReason == nil ? "Agent browser" : "Agent browser, needs you")
     }
 }
 

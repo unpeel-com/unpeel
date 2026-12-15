@@ -121,10 +121,15 @@ public struct RemoteBrowserTakeoverAsk: Codable, Equatable, Sendable {
 public struct RemoteBrowserTakeoverRequest: Codable, Equatable, Sendable {
     public let sessionID: String
     public let leaseSeconds: Int?
+    /// Take control from another of the owner's Controllers (sent only on
+    /// a person's explicit Take over, never on a renewal). Hosts before
+    /// 0.8.1 ignore it and keep refusing with "control held".
+    public let force: Bool?
 
-    public init(sessionID: String, leaseSeconds: Int? = nil) {
+    public init(sessionID: String, leaseSeconds: Int? = nil, force: Bool? = nil) {
         self.sessionID = sessionID
         self.leaseSeconds = leaseSeconds
+        self.force = force
     }
 }
 

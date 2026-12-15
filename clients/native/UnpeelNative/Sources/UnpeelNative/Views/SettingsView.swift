@@ -2504,32 +2504,6 @@ struct AppearanceSettingsPanel: View {
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.foreground)
 
-                    LabeledContent {
-                        Toggle(
-                            "",
-                            isOn: Binding(
-                                get: { store.showSessionGallery },
-                                set: { store.showSessionGallery = $0 }
-                            )
-                        )
-                        .toggleStyle(.switch)
-                        .labelsHidden()
-                        .controlSize(.small)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Session Artifacts")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Theme.foreground)
-                            Text("Artifacts button in the terminal title bar with the "
-                                + "session's captures, videos, 3D models, and documents, plus Take Screenshot (⇧⌘S) "
-                                + "to shoot into the session and attach it to the "
-                                + "prompt. Turn off if you use your own screenshot "
-                                + "tools.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.mutedForeground)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
                 } header: {
                     SettingsSectionHeader(
                         title: "Terminal",

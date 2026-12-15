@@ -119,10 +119,13 @@ struct BrowserLiveSheet: View {
                     }
                     .disabled(model.isChangingControl)
                 } else {
-                    Button("Take over") {
+                    Button(model.mode == .heldElsewhere ? "Take over here" : "Take over") {
                         Task { await model.takeOver() }
                     }
-                    .disabled(model.isChangingControl || model.mode != .watching)
+                    .disabled(
+                        model.isChangingControl
+                            || (model.mode != .watching && model.mode != .heldElsewhere)
+                    )
                     .help("Control the page yourself. The agent's browser tools wait until you return control.")
                 }
             }

@@ -16,101 +16,47 @@ import AppKit
 import ImageIO
 import SwiftUI
 
-/// Title-bar chip that opens the gallery popover, split like
-/// WorkspaceOpenMenu (styled the same glass chip so the two sit together
-/// naturally): the photo side opens the gallery, the chevron side drops a
-/// screenshot menu (capture area / window / full screen into the session's
-/// uploads).
+/// The pane's round glass Artifacts button (top-right corner, under the
+/// Browser button when the agent's browser is open — the same stack the
+/// phone shows). Opens the Artifacts popover and pulses when a new agent
+/// capture lands. Shown on every terminal pane where Artifacts are
+/// available: this Mac's own sessions, or a Host advertising
+/// `artifact.list` + `artifact.read`.
 struct SessionGalleryButton: View {
     let sessionID: String
     let cache: SurfaceCache
-    /// Ghost presentation for the pane's top-right corner group: bare
-    /// glyphs, muted → foreground on hover, no chip material or fill at
-    /// rest, matching the pane control glyphs. Behavior is identical.
-    var ghost = false
     /// Set when the pane belongs to another Host (or another local
     /// workspace's worker) that advertises `artifact.list` + `artifact.read`:
     /// the same panel is then fed over the Host protocol. Nil = this Mac's
-    /// own disk, exactly as before.
+    /// own disk.
     var remoteRuntime: RemoteHostRuntime? = nil
 
     @State private var showingGallery = false
     @StateObject private var remoteSources = RemoteArtifactSourceHolder()
-    @State private var hovering = false
-    @State private var chevronHovering = false
     @State private var pulsing = false
-    @State private var screenshotMenu = SessionScreenshotMenuController()
-    @State private var revealOnOpen: URL?
 
     var body: some View {
-        HStack(spacing: 0) {
-            Button {
+        PaneCornerGlassButton(
+            help: "Artifacts",
+            isActive: showingGallery,
+            action: {
                 pulsing = false
-                revealOnOpen = nil
                 showingGallery.toggle()
-            } label: {
-                Image(systemName: "photo.on.rectangle")
-                    .font(.system(size: ghost ? 10.5 : 11.5, weight: ghost ? .semibold : .medium))
-                    .foregroundStyle(hovering ? Theme.foreground : Theme.mutedForeground)
-                    .frame(width: ghost ? 24 : 32, height: ghost ? 22 : 26)
-                    .background(hovering && !ghost ? Theme.hoverRow.opacity(0.45) : .clear)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .onHover { hovering = $0 }
-            .help("Artifacts")
-            .accessibilityLabel("Artifacts")
-            .popover(isPresented: $showingGallery, arrowEdge: .bottom) {
-                SessionGalleryPanel(
-                    sessionID: sessionID,
-                    cache: cache,
-                    revealOnOpen: revealOnOpen,
-                    remote: currentRemoteSource,
-                    onClose: { showingGallery = false }
-                )
-                // The popover reuses its content view's state storage across
-                // presentations, which silently discards the panel's
-                // seeded-at-init selection. A new identity per screenshot
-                // guarantees the fresh shot opens on its detail view.
-                .id(revealOnOpen)
-            }
-
-            // Screenshots shoot this Mac's screen into its own session dir,
-            // so the capture menu exists only for local sessions.
-            if !ghost && remoteRuntime == nil {
-                Rectangle()
-                    .fill(Theme.foreground.opacity(0.10))
-                    .frame(width: 1, height: 14)
-                    .allowsHitTesting(false)
-            }
-
-            if remoteRuntime == nil {
-            Button {
-                screenshotMenu.onCapture = { mode in startCapture(mode) }
-                screenshotMenu.present()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: ghost ? 8 : 9, weight: .semibold))
-                    .foregroundStyle(chevronHovering ? Theme.foreground : Theme.mutedForeground)
-                    .frame(width: ghost ? 16 : 25, height: ghost ? 22 : 26)
-                    .background(chevronHovering && !ghost ? Theme.hoverRow.opacity(0.45) : .clear)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .background(SessionScreenshotMenuAnchor(controller: screenshotMenu))
-            .onHover { chevronHovering = $0 }
-            .help("Take screenshot")
-            .accessibilityLabel("Take screenshot")
-            }
+        ) {
+            Image(systemName: "photo.on.rectangle")
+                .font(.system(size: 12.5, weight: .medium))
         }
-        .frame(height: ghost ? 22 : 26)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .modifier(GalleryChipBackground(enabled: !ghost))
-        .scaleEffect(pulsing ? 1.08 : 1)
+        .popover(isPresented: $showingGallery, arrowEdge: .leading) {
+            SessionGalleryPanel(
+                sessionID: sessionID,
+                cache: cache,
+                remote: currentRemoteSource,
+                onClose: { showingGallery = false }
+            )
+        }
+        .scaleEffect(pulsing ? 1.12 : 1)
         .animation(.spring(response: 0.3, dampingFraction: 0.5), value: pulsing)
-        .animation(.easeInOut(duration: 0.12), value: hovering)
-        .animation(.easeInOut(duration: 0.12), value: chevronHovering)
         .task(id: sessionID) {
             if remoteRuntime != nil {
                 await watchForNewRemoteCaptures()
@@ -118,55 +64,10 @@ struct SessionGalleryButton: View {
                 await watchForNewCaptures()
             }
         }
-        // Session ▸ Take Screenshot… (⌘⇧S): only the displayed session's
-        // chip is mounted, so this targets the right session for free.
-        .onReceive(
-            NotificationCenter.default.publisher(for: .unpeelTakeSessionScreenshot)
-        ) { _ in
-            guard remoteRuntime == nil else { return }
-            startCapture(.area)
-        }
     }
 
     private var currentRemoteSource: RemoteArtifactSource? {
         remoteRuntime.map { remoteSources.source(sessionID: sessionID, runtime: $0, cache: cache) }
-    }
-
-    /// The remote twin of `watchForNewCaptures`: the same pulse, from the
-    /// Host's listing instead of the local disk. Polls less often because
-    /// each sample is a Host round-trip (possibly over Link).
-    @MainActor
-    private func watchForNewRemoteCaptures() async {
-        var baseline: Int64 = -1
-        while !Task.isCancelled {
-            if let source = currentRemoteSource,
-               let list = try? await source.list() {
-                let newest = list
-                    .filter { SessionArtifactStore.captureKinds.contains($0.kind) }
-                    .map { Int64($0.modifiedAt.timeIntervalSince1970 * 1000) }
-                    .max() ?? 0
-                if baseline < 0 || showingGallery {
-                    baseline = max(baseline, newest)
-                } else if newest > baseline {
-                    baseline = newest
-                    pulsing = true
-                    try? await Task.sleep(nanoseconds: 2_200_000_000)
-                    pulsing = false
-                }
-            }
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-        }
-    }
-
-    /// Take a screenshot and open the gallery on the fresh shot — its
-    /// detail view carries Add to prompt / markup. Shared by the chevron
-    /// dropdown and the ⌘⇧S menu item.
-    private func startCapture(_ mode: SessionScreenshotCapture.Mode) {
-        SessionScreenshotCapture.capture(mode, sessionID: sessionID) { url in
-            guard let url else { return }
-            revealOnOpen = url
-            showingGallery = true
-        }
     }
 
     /// The same pulse the iOS gallery button does (`watchForNewScreenshots`
@@ -183,35 +84,95 @@ struct SessionGalleryButton: View {
             let newest = await Task.detached(priority: .utility) {
                 SessionArtifactStore.latestCaptureUnixMs(sessionID)
             }.value
-            if baseline < 0 || showingGallery {
-                baseline = max(baseline, newest)
-            } else if newest > baseline {
-                baseline = newest
-                pulsing = true
+            notePulse(newest: newest, baseline: &baseline)
+            if pulsing {
                 try? await Task.sleep(nanoseconds: 2_200_000_000)
                 pulsing = false
             }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }
+
+    /// The remote twin of `watchForNewCaptures`: the same pulse, from the
+    /// Host's listing instead of the local disk. Polls less often because
+    /// each sample is a Host round-trip (possibly over Link).
+    @MainActor
+    private func watchForNewRemoteCaptures() async {
+        var baseline: Int64 = -1
+        while !Task.isCancelled {
+            if let source = currentRemoteSource,
+               let list = try? await source.list() {
+                let newest = list
+                    .filter { SessionArtifactStore.captureKinds.contains($0.kind) }
+                    .map { Int64($0.modifiedAt.timeIntervalSince1970 * 1000) }
+                    .max() ?? 0
+                notePulse(newest: newest, baseline: &baseline)
+                if pulsing {
+                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                    pulsing = false
+                }
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+    }
+
+    @MainActor
+    private func notePulse(newest: Int64, baseline: inout Int64) {
+        if baseline < 0 || showingGallery {
+            baseline = max(baseline, newest)
+        } else if newest > baseline {
+            baseline = newest
+            pulsing = true
+        }
+    }
 }
 
-/// The same flat material treatment WorkspaceOpenMenu uses for its chip
-/// (no Liquid Glass — its drop shadow clutters the titlebar strip).
-private struct GalleryChipBackground: ViewModifier {
-    var enabled = true
+/// One round glass control for a terminal pane's top-right corner stack
+/// (Browser, Artifacts): always visible, the size and material of the
+/// phone's floating buttons. Liquid Glass on macOS 26+, a thin material
+/// disc with a hairline stroke below it.
+struct PaneCornerGlassButton<Label: View>: View {
+    let help: String
+    var isActive = false
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @State private var hovering = false
+
+    static var diameter: CGFloat { 32 }
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .foregroundStyle(
+                    hovering || isActive ? Theme.foreground : Theme.foreground.opacity(0.78)
+                )
+                .frame(width: Self.diameter, height: Self.diameter)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .modifier(PaneCornerGlassBackground(highlighted: hovering || isActive))
+        .onHover { hovering = $0 }
+        .animation(.easeInOut(duration: 0.12), value: hovering)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+private struct PaneCornerGlassBackground: ViewModifier {
+    var highlighted: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if enabled {
-            content
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Theme.foreground.opacity(0.08))
-                )
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Circle())
         } else {
             content
+                .background(.ultraThinMaterial, in: Circle())
+                .background(Circle().fill(Theme.foreground.opacity(highlighted ? 0.10 : 0)))
+                .overlay(Circle().strokeBorder(Theme.foreground.opacity(0.12)))
+                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
         }
     }
 }
@@ -219,8 +180,7 @@ private struct GalleryChipBackground: ViewModifier {
 struct SessionGalleryPanel: View {
     let sessionID: String
     let cache: SurfaceCache
-    /// When set, the panel opens straight on this artifact's detail view
-    /// (used right after a title-bar screenshot lands in uploads).
+    /// When set, the panel opens straight on this artifact's detail view.
     var revealOnOpen: URL?
     /// Non-nil for a remote Host's session: list, bytes, and delete go over
     /// the Host protocol into a local cache; the UI is identical.

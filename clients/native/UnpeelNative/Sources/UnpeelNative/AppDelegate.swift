@@ -444,18 +444,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, SPUU
         )
         paletteItem.target = self
         sessionMenu.addItem(paletteItem)
-        sessionMenu.addItem(.separator())
-        // ⌘⇧S (the Firefox screenshot binding; the system's ⌘⇧3/4/5 are
-        // intercepted before apps see them). Routed via notification to the
-        // displayed session's gallery chip, which owns the capture flow.
-        let screenshotItem = NSMenuItem(
-            title: "Take Screenshot…",
-            action: #selector(takeScreenshotFromMenu),
-            keyEquivalent: "s"
-        )
-        screenshotItem.keyEquivalentModifierMask = [.command, .shift]
-        screenshotItem.target = self
-        sessionMenu.addItem(screenshotItem)
         sessionItem.submenu = sessionMenu
         mainMenu.addItem(sessionItem)
 
@@ -712,10 +700,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, SPUU
         store?.collapseAllSidebarFolders()
     }
 
-    @objc private func takeScreenshotFromMenu() {
-        NotificationCenter.default.post(name: .unpeelTakeSessionScreenshot, object: nil)
-    }
-
     @objc private func findInTerminalFromMenu() {
         NotificationCenter.default.post(name: .unpeelTerminalFind, object: nil)
     }
@@ -728,19 +712,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, SPUU
         NotificationCenter.default.post(name: .unpeelTerminalFindPrevious, object: nil)
     }
 
-    /// Session ▸ Take Screenshot… greys out while the session gallery is
-    /// disabled (Appearance ▸ "Session Artifacts") — the gallery chip owns the
-    /// capture flow, so with no chip mounted the notification goes nowhere.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(closePaneOrWindowFromMenu) {
             menuItem.title = store?.canCloseActiveTerminalPane == true
                 ? "Close Pane"
                 : "Close Window"
             return window != nil
-        }
-        if menuItem.action == #selector(takeScreenshotFromMenu) {
-            return store?.selectedHostScope == .local
-                && (store?.showSessionGallery ?? false)
         }
         // ⌘K opens in every workspace scope: its rows reveal cross-workspace
         // activity and current-scope sessions, both scope-correct. Keeping it

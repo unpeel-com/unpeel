@@ -390,6 +390,36 @@ fn takeover_is_exclusive_and_gates_input() {
 }
 
 #[test]
+fn another_controller_can_take_control_on_purpose() {
+    let session = format!("force-{}", uuid::Uuid::new_v4().simple());
+    let fx = fixture(&session);
+    let _rx = fake_engine(&fx.env, &session, vec![]);
+
+    let mut phone = request("POST", "/mobile/browser-takeover", "phone");
+    phone.body = json!({"sessionID": session});
+    let phone_lease = call(&fx.env, &phone).body["leaseID"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Without force the Mac is refused; with force it gets a new lease.
+    let mut mac = request("POST", "/mobile/browser-takeover", "mac");
+    mac.body = json!({"sessionID": session});
+    assert_eq!(call(&fx.env, &mac).status, 409);
+    mac.body = json!({"sessionID": session, "force": true});
+    let taken = call(&fx.env, &mac);
+    assert_eq!(taken.status, 200, "{:?}", taken.body);
+    let mac_lease = taken.body["leaseID"].as_str().unwrap().to_owned();
+    assert_ne!(mac_lease, phone_lease);
+
+    // The phone's old lease no longer drives the browser.
+    let mut input = request("POST", "/mobile/browser-live/input", "phone");
+    input.body = json!({"sessionID": session, "leaseID": phone_lease,
+        "events": [{"kind":"pointer","action":"move","x":1,"y":2}]});
+    assert_eq!(call(&fx.env, &input).status, 409);
+}
+
+#[test]
 fn state_reports_a_fresh_takeover_request_and_ignores_a_stale_one() {
     let fx = fixture("s1");
     let path = fx.env.session_dir("s1").join(REQUEST_FILE);

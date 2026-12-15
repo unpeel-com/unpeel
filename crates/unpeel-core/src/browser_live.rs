@@ -152,7 +152,13 @@ pub(crate) fn route_in(env: &Env, request: &ControllerRequest) -> Option<Control
                     .ok_or_else(|| fail(400, "leaseSeconds must be a positive integer"))?
                     .min(MAX_LEASE_SECS),
             };
-            begin_takeover(env, &id, &request.principal, seconds)
+            // `force`: take control from another of the owner's
+            // Controllers (a phone that died holding it, or simply the
+            // device the person is now using). Every paired Controller is
+            // owner-equivalent today; the previous holder's next input is
+            // refused with "control ended".
+            let force = request.body.get("force").and_then(Value::as_bool) == Some(true);
+            begin_takeover(env, &id, &request.principal, seconds, force)
         }),
         ("POST", "/mobile/browser-takeover-end") => body_session(request).and_then(|id| {
             let lease = request.body.get("leaseID").and_then(Value::as_str);
@@ -412,6 +418,7 @@ fn begin_takeover(
     session_id: &str,
     principal: &ControllerPrincipal,
     seconds: u64,
+    force: bool,
 ) -> Result<Value, Failure> {
     require_session(env, session_id)?;
     if engine_stream_port(env, session_id).is_none() {
@@ -425,6 +432,12 @@ fn begin_takeover(
     let _guard = lease_lock();
     let now = unix_ms();
     let lease = match live_lease(env, session_id) {
+        Some(existing) if existing.holder != holder && force => Lease {
+            lease_id: new_lease_id(),
+            holder,
+            started_at_ms: now,
+            expires_at_ms: now + seconds * 1000,
+        },
         Some(existing) if existing.holder != holder => {
             return Err(fail_code(
                 409,

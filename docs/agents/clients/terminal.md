@@ -235,15 +235,14 @@ keep ordinary Browser MCP screenshots out of the gallery; those captures land
 under unlisted `browser/captures` until explicitly published. The kind→dir mapping lives in the shared `SessionArtifactStore`
 (`SessionArtifacts.swift`), read by both galleries; `/mobile/artifacts` lists
 them and `/mobile/artifact` serves bytes. The **desktop app has the same
-gallery** (`SessionGalleryPanel.swift`): a photo button at the trailing edge
-of the terminal title bar (next to the workspace-open menu in
-`TerminalArea.swift`) opens a popover reading the artifact dirs straight off
-disk. On desktop the whole chip is **optional and off by default**
-(Appearance ▸ "Session gallery", `UnpeelStore.showSessionGallery`) — some
-users have their own screenshot tooling; disabling it also disables Session ▸
-Take Screenshot… (⇧⌘S greys out via `AppDelegate.validateMenuItem`, since the
-chip owns the capture flow). The phone gallery and artifact dirs are
-unaffected — the gallery is **always on for mobile**, never gate it there.
+gallery**, shown as **Artifacts** (`SessionGalleryPanel.swift`): a round
+glass button in every terminal pane's top-right corner, under the Browser
+button while the agent's browser is open (the same stack as the phone;
+`TerminalPaneView.paneCornerControls`). It is always visible — no setting, no
+screenshot menu — and opens a popover reading the artifact dirs straight off
+disk, or, for another Host advertising `artifact.list` + `artifact.read`, the
+same panel fed over the protocol (`RemoteArtifactSource`, cached under the
+app's Caches dir).
 The popover shows a grid → enlarged detail, with Add to prompt (types the quoted path into
 the session's terminal via `GhosttyTerminalPane.insertAttachablePath`, the
 same quoting as a Finder drop), Reveal in Finder, and Delete (which also
