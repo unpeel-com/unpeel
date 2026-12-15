@@ -46,6 +46,7 @@ struct SessionGalleryButton: View {
         ) {
             Image(systemName: "photo.on.rectangle")
                 .font(.system(size: 12.5, weight: .medium))
+                .cornerShimmer(pulsing)
         }
         .popover(isPresented: $showingGallery, arrowEdge: .leading) {
             SessionGalleryPanel(
@@ -86,7 +87,7 @@ struct SessionGalleryButton: View {
             }.value
             notePulse(newest: newest, baseline: &baseline)
             if pulsing {
-                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                try? await Task.sleep(nanoseconds: 3_200_000_000)
                 pulsing = false
             }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -103,12 +104,12 @@ struct SessionGalleryButton: View {
             if let source = currentRemoteSource,
                let list = try? await source.list() {
                 let newest = list
-                    .filter { SessionArtifactStore.captureKinds.contains($0.kind) }
+                    .filter { SessionArtifactStore.newArtifactKinds.contains($0.kind) }
                     .map { Int64($0.modifiedAt.timeIntervalSince1970 * 1000) }
                     .max() ?? 0
                 notePulse(newest: newest, baseline: &baseline)
                 if pulsing {
-                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                    try? await Task.sleep(nanoseconds: 3_200_000_000)
                     pulsing = false
                 }
             }
@@ -124,6 +125,47 @@ struct SessionGalleryButton: View {
             baseline = newest
             pulsing = true
         }
+    }
+}
+
+extension View {
+    /// A highlight sweeping across the glyph while `active` (the agent is
+    /// browsing; a new artifact just arrived). The phone's corner buttons
+    /// use the same sweep.
+    func cornerShimmer(_ active: Bool) -> some View {
+        modifier(CornerShimmer(active: active))
+    }
+}
+
+private struct CornerShimmer: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(active ? 0.55 : 1)
+            .overlay {
+                if active {
+                    TimelineView(.animation) { context in
+                        let phase = context.date.timeIntervalSinceReferenceDate
+                            .truncatingRemainder(dividingBy: 1.6) / 1.6
+                        GeometryReader { geo in
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: Theme.foreground, location: 0.5),
+                                    .init(color: .clear, location: 1),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: geo.size.width * 0.7)
+                            .offset(x: (CGFloat(phase) * 1.7 - 0.7) * geo.size.width)
+                        }
+                    }
+                    .mask(content)
+                    .allowsHitTesting(false)
+                }
+            }
     }
 }
 

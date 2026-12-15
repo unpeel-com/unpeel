@@ -1000,10 +1000,31 @@ struct TerminalCornerButtons: View {
     /// Pulses the Artifacts button when a new browser/computer capture lands.
     @State private var galleryPulse = false
 
-    private static let captureArtifactKinds: Set<String> = ["screenshots", "computer"]
+    /// The agent's captures and what it publishes (uploads) shimmer the
+    /// Artifacts button.
+    private static let captureArtifactKinds: Set<String> = ["screenshots", "computer", "uploads"]
 
     var body: some View {
         VStack(spacing: 10) {
+            if session.isAgentSession {
+                Button {
+                    dismissTerminalKeyboard()
+                    galleryPulse = false
+                    store.topBarSheet = .gallery
+                } label: {
+                    ShimmeringGlyph(
+                        active: galleryPulse,
+                        glyph: Image(systemName: "photo.on.rectangle")
+                            .font(.system(size: 16, weight: .semibold))
+                    )
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .iosCircularGlassControl()
+                .accessibilityLabel("Artifacts")
+                .accessibilityValue(galleryPulse ? "New artifact" : "")
+            }
             if session.isAgentSession && store.supportsBrowserLive && session.browserOpen {
                 BrowserTopBarButton(
                     busy: session.browserBusy,
@@ -1014,24 +1035,6 @@ struct TerminalCornerButtons: View {
                     store.topBarSheet = .browserLive
                 }
                 .iosCircularGlassControl()
-            }
-            if session.isAgentSession {
-                Button {
-                    dismissTerminalKeyboard()
-                    galleryPulse = false
-                    store.topBarSheet = .gallery
-                } label: {
-                    Image(systemName: "photo.on.rectangle")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .iosCircularGlassControl()
-                .scaleEffect(galleryPulse ? 1.08 : 1)
-                .animation(.spring(response: 0.3, dampingFraction: 0.5), value: galleryPulse)
-                .accessibilityLabel("Artifacts")
             }
         }
         .task(id: session.id) { await watchForNewScreenshots() }
@@ -1056,7 +1059,7 @@ struct TerminalCornerButtons: View {
                 } else if newest > baseline {
                     baseline = newest
                     galleryPulse = true
-                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                    try? await Task.sleep(nanoseconds: 3_200_000_000)
                     galleryPulse = false
                 }
             }
@@ -1094,10 +1097,19 @@ struct BrowserTopBarButton: View {
             .font(.system(size: 17, weight: .semibold))
     }
 
-    @ViewBuilder
     private var icon: some View {
-        if busy {
-            // A highlight sweeps across the glyph.
+        ShimmeringGlyph(active: busy, glyph: glyph)
+    }
+}
+
+/// A white glyph with a highlight sweeping across it while `active` (the
+/// agent is browsing; a new artifact just arrived).
+struct ShimmeringGlyph<Glyph: View>: View {
+    let active: Bool
+    let glyph: Glyph
+
+    var body: some View {
+        if active {
             TimelineView(.animation) { context in
                 let phase = context.date.timeIntervalSinceReferenceDate
                     .truncatingRemainder(dividingBy: 1.6) / 1.6

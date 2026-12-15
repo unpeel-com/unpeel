@@ -1561,8 +1561,9 @@ struct TerminalPaneContainer: View {
     // MARK: Corner controls
 
     /// The pane's top-right stack of round glass buttons, matching the
-    /// phone: Browser (only while the Session's agent browser is open; dotted
-    /// while the agent asks) above Artifacts. Artifacts shows on every
+    /// phone: Artifacts above Browser (only while the Session's agent
+    /// browser is open; dotted while the agent asks, shimmering while it
+    /// browses). Artifacts shows on every
     /// terminal pane where they are available — this Mac's own sessions, or
     /// a Host advertising artifact list + read — the same in every scope.
     @ViewBuilder
@@ -1570,18 +1571,19 @@ struct TerminalPaneContainer: View {
         let remoteArtifacts = !isOwnLocalScope
             && RemoteArtifactSource.isSupported(by: store.remoteHostRuntime)
         VStack(spacing: 8) {
-            if store.sessionHasOpenBrowser(entry.id) {
-                BrowserPaneButton(
-                    store: store,
-                    sessionID: entry.id,
-                    askReason: store.sessionBrowserTakeoverReason(entry.id)
-                )
-            }
             if isOwnLocalScope || remoteArtifacts {
                 SessionGalleryButton(
                     sessionID: entry.id,
                     cache: cache,
                     remoteRuntime: isOwnLocalScope ? nil : store.remoteHostRuntime
+                )
+            }
+            if store.sessionHasOpenBrowser(entry.id) {
+                BrowserPaneButton(
+                    store: store,
+                    sessionID: entry.id,
+                    askReason: store.sessionBrowserTakeoverReason(entry.id),
+                    busy: store.sessionBrowserBusy(entry.id)
                 )
             }
         }

@@ -20,6 +20,8 @@ struct BrowserPaneButton: View {
     let sessionID: String
     /// The agent's pending takeover request, if any.
     let askReason: String?
+    /// The agent is acting in its browser: the glyph shimmers.
+    var busy = false
 
     var body: some View {
         PaneCornerGlassButton(
@@ -30,6 +32,7 @@ struct BrowserPaneButton: View {
             }
         ) {
             ChromeIconView(icon: .browserWindow, size: 14)
+                .cornerShimmer(busy)
                 .overlay(alignment: .topTrailing) {
                     if askReason != nil {
                         Circle()

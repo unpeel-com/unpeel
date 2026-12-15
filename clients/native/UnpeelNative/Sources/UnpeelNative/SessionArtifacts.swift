@@ -96,11 +96,14 @@ enum SessionArtifactStore {
     /// ones whose arrival pulses the gallery button on desktop and phone.
     /// Uploads/downloads are excluded: the user put those there themselves.
     static let captureKinds = ["screenshots", "computer"]
+    /// What makes the corner Artifacts button shimmer: the agent's captures
+    /// and what it publishes (`artifacts publish` lands in uploads).
+    static let newArtifactKinds = captureKinds + ["uploads"]
 
     /// Newest capture mtime (ms epoch) for the pulse signal; 0 when none.
     static func latestCaptureUnixMs(_ sessionID: String) -> Int64 {
         var latest: Int64 = 0
-        for kind in captureKinds {
+        for kind in newArtifactKinds {
             guard let dir = kindDir(sessionID, kind: kind) else { continue }
             let entries = (try? FileManager.default.contentsOfDirectory(
                 at: dir,

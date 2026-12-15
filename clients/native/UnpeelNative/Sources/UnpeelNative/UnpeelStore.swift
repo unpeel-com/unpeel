@@ -10048,6 +10048,12 @@ final class UnpeelStore: ObservableObject {
             && remoteSummary(for: sessionID)?.browserOpen == true
     }
 
+    /// The agent is acting in its browser right now (the Host's
+    /// `browserBusy`): the pane's Browser button shimmers.
+    func sessionBrowserBusy(_ sessionID: String) -> Bool {
+        sessionHasOpenBrowser(sessionID) && remoteSummary(for: sessionID)?.browserBusy == true
+    }
+
     /// The agent's pending "please take over" reason, for the pane badge.
     func sessionBrowserTakeoverReason(_ sessionID: String) -> String? {
         guard sessionHasOpenBrowser(sessionID) else { return nil }
