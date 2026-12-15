@@ -1580,6 +1580,9 @@ struct TerminalPaneContainer: View {
     private func paneCornerControls(for entry: SessionEntry) -> some View {
         let remoteArtifacts = !isOwnLocalScope
             && RemoteArtifactSource.isSupported(by: store.remoteHostRuntime)
+        // Agent sessions only: shells, custom commands and Apps get no
+        // corner chrome (same rule as the phone).
+        if entry.isAgentSession {
         VStack(spacing: 8) {
             if isOwnLocalScope || remoteArtifacts {
                 SessionGalleryButton(
@@ -1602,6 +1605,7 @@ struct TerminalPaneContainer: View {
         }
         .padding(.top, 8)
         .padding(.trailing, 10)
+        }
     }
 
     // MARK: Membership

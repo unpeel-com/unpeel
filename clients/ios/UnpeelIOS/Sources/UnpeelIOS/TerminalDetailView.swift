@@ -1008,7 +1008,9 @@ struct TerminalCornerButtons: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            if store.selectedBrowserInputRequest != nil {
+            // Every corner button is agent-only: shells, custom commands and
+            // Apps get none (the Mac pane follows the same rule).
+            if session.isAgentSession, store.selectedBrowserInputRequest != nil {
                 // The agent is waiting for a code: reopen its sheet.
                 Button {
                     dismissTerminalKeyboard()
