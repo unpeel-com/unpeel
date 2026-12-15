@@ -39,6 +39,8 @@ enum ChromeIcon: String, CaseIterable {
     case projectSidebar
     case back
     case bell
+    /// Phosphor "clock" (fill) — titlebar Scheduled list toggle.
+    case clock
     case orchestrator
     case broadcast
     /// Two vertical panes — the sidebar agent mark on a split (merged) session.
@@ -173,6 +175,12 @@ enum ChromeIcon: String, CaseIterable {
             return Self.glassSVG(
                 path: ##"M221.8,175.94C216.25,166.38,208,139.33,208,104a80,80,0,1,0-160,0c0,35.34-8.26,62.38-13.81,71.94A16,16,0,0,0,48,200H88.81a40,40,0,0,0,78.38,0H208a16,16,0,0,0,13.8-24.06ZM128,216a24,24,0,0,1-22.62-16h45.24A24,24,0,0,1,128,216Z"##,
                 gradientID: "bellGlass",
+                inverted: inverted
+            )
+        case .clock:
+            return Self.glassSVG(
+                path: ##"M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm56,112H128a8,8,0,0,1-8-8V72a8,8,0,0,1,16,0v48h48a8,8,0,0,1,0,16Z"##,
+                gradientID: "clockGlass",
                 inverted: inverted
             )
         // Phosphor "tree-structure" (fill) — marks a write-capable session in
@@ -379,6 +387,7 @@ struct ChromeIconView: View {
         case .projectSidebar: return "sidebar.right"
         case .back: return "arrow.left"
         case .bell: return "bell"
+        case .clock: return "clock"
         case .orchestrator: return "point.3.connected.trianglepath.dotted"
         case .broadcast: return "dot.radiowaves.left.and.right"
         case .splitPanes, .splitPane: return "rectangle.split.2x1"

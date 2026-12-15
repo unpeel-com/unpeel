@@ -816,8 +816,8 @@ struct TitlebarScheduledButton: View {
 
     var body: some View {
         Button(action: onToggle) {
-            Image(systemName: "clock")
-                .font(.system(size: 13, weight: .medium))
+            ChromeIconView(icon: .clock, size: 16)
+                .frame(width: 16, height: 16)
                 .foregroundStyle(
                     hovering || isActive ? Theme.foreground
                         : anyEnabled ? Theme.genericSpinner : Theme.mutedForeground
