@@ -498,6 +498,7 @@ fn dispatch_tool(name: &str, arguments: &Value) -> Result<String, String> {
         "browser_scroll" => tool_scroll(arguments),
         "browser_console" => tool_console(arguments),
         "browser_request_takeover" => tool_request_takeover(arguments),
+        "browser_request_input" => tool_request_input(arguments),
         "browser_close" => tool_close(arguments),
         _ => Err(format!("Unknown tool: {name}")),
     }
@@ -2447,6 +2448,151 @@ request only shows in an open live view."
     })
 }
 
+const INPUT_WAIT_DEFAULT_SECS: u64 = 300;
+
+/// Ask the person for one value the agent cannot get itself (a two-factor
+/// code sent to their phone, an SMS code, a CAPTCHA answer) and wait for
+/// it. With `target`, Unpeel types the value into that field (then Enter
+/// with `submit`) and the agent learns only that it was entered: the value
+/// never reaches the conversation. Without one, a `code` or `text` value is
+/// returned; a `secret` always needs a field.
+fn tool_request_input(args: &Value) -> Result<String, String> {
+    let reason = crate::browser_live::sanitize_takeover_reason(required_str(args, "reason")?);
+    if reason.is_empty() {
+        return Err(
+            "reason must say what to enter and where it comes from, e.g. \"Enter the \
+6-digit code Apple sent to your phone\"."
+                .into(),
+        );
+    }
+    let kind = match optional_str(args, "kind") {
+        None => crate::browser_live::InputKind::Code,
+        Some(raw) => crate::browser_live::InputKind::parse(raw)
+            .ok_or("kind must be \"code\", \"text\", or \"secret\".")?,
+    };
+    let target = optional_str(args, "target")
+        .or_else(|| optional_str(args, "ref"))
+        .map(str::trim)
+        .filter(|target| !target.is_empty())
+        .map(str::to_owned);
+    if kind == crate::browser_live::InputKind::Secret && target.is_none() {
+        return Err(
+            "A secret is never returned to you: pass target (the field's snapshot ref, \
+e.g. @e5) so Unpeel types it there."
+                .into(),
+        );
+    }
+    let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+    let session_id = caller_session_id()?;
+    let wait_secs = args
+        .get("wait_seconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(INPUT_WAIT_DEFAULT_SECS)
+        .clamp(10, TAKEOVER_WAIT_MAX_SECS);
+    if target.is_some() && live_daemon_pid(&session_id).is_none() {
+        return Err(
+            "No browser is open for this session. Open the page with the field first \
+(browser_open), then snapshot for its ref."
+                .into(),
+        );
+    }
+    let request_id = crate::browser_live::write_input_request(&session_id, &reason, kind)
+        .map_err(|error| format!("Could not record the request: {error}"))?;
+    let notified = crate::mcp_host::app_request_with_timeout(
+        "/mcp/browser-input-request",
+        &json!({ "session_id": session_id }),
+        Duration::from_secs(5),
+    )
+    .is_ok();
+    // Never the value: only that a request was made.
+    trace(&format!(
+        "request-input session={session_id} kind={} wait={wait_secs}s notified={notified}",
+        kind.as_str()
+    ));
+
+    crate::mcp_progress::report("Waiting for the person to enter the value");
+    let deadline = Instant::now() + Duration::from_secs(wait_secs);
+    let outcome = loop {
+        if crate::mcp_cancel::cancellation_requested() {
+            break Err("cancelled");
+        }
+        if let Some(value) = crate::browser_live::take_input_answer(&session_id, &request_id) {
+            break Ok(value);
+        }
+        if !crate::browser_live::input_request_still_open(&session_id, &request_id) {
+            // Answered between the two reads, or declined.
+            match crate::browser_live::take_input_answer(&session_id, &request_id) {
+                Some(value) => break Ok(value),
+                None => break Err("declined"),
+            }
+        }
+        if Instant::now() >= deadline {
+            break Err("unanswered");
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    };
+    crate::browser_live::clear_input_request(&session_id, &request_id);
+    let value = match outcome {
+        Ok(value) => value,
+        Err("cancelled") => {
+            return Err("Request cancelled by the MCP client; the request was withdrawn.".into())
+        }
+        Err("declined") => {
+            return Ok(
+                "The person declined to enter the value. Continue without it, or explain \
+in the conversation what you need."
+                    .into(),
+            )
+        }
+        Err(_) => {
+            return Ok(format!(
+                "No one entered the value within {wait_secs}s.{} Try again later, or continue \
+without it.",
+                if notified {
+                    ""
+                } else {
+                    " Unpeel could not send a notification (the Host was not reachable)."
+                }
+            ))
+        }
+    };
+    let Some(target) = target else {
+        return Ok(format!("The person entered: {value}"));
+    };
+    crate::mcp_progress::report("Entering the value");
+    let mut commands = vec![json!(["fill", target, value])];
+    if submit {
+        commands.push(json!(["press", "Enter"]));
+    }
+    let batch = Value::Array(commands).to_string();
+    drop(value);
+    let binary = resolve_engine_binary()?;
+    crate::browser_live::note_agent_browsing(&session_id);
+    // Fed on stdin, so the value is never in a process list; the engine's
+    // own output is not passed on because it could echo it.
+    match exec_engine_input(
+        &binary,
+        &session_id,
+        &["batch".to_string()],
+        ENGINE_TIMEOUT_MS,
+        Some(batch.into_bytes()),
+    ) {
+        Ok(_) => Ok(format!(
+            "The person entered the value into {target}{}. Take a fresh snapshot to see what \
+happened.",
+            if submit {
+                " and it was submitted (Enter)"
+            } else {
+                ""
+            }
+        )),
+        Err(_) => Err(format!(
+            "The person entered a value, but it could not be typed into {target} (the ref may be \
+stale: snapshot again). The value was discarded; call request_input again."
+        )),
+    }
+}
+
 fn tool_close(_args: &Value) -> Result<String, String> {
     let session_id = caller_session_id()?;
     let binary = resolve_engine_binary()?;
@@ -2840,6 +2986,46 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             },
         }),
         json!({
+            "name": "browser_request_input",
+            "description": "Ask the person for one value you cannot get yourself: a two-factor \
+        or SMS code sent to their phone, a CAPTCHA answer. They are notified and answer on their \
+        phone or Mac; this call waits for them. Pass target (the field's snapshot ref) and Unpeel \
+        types the value there (submit presses Enter): you are told only that it was entered, never \
+        the value. Without target a code or text value is returned to you. A secret (a password) \
+        always needs target. Never ask for codes or passwords in the conversation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "description": "What to enter and where it comes from, e.g. \"Enter the \
+        6-digit code Apple sent to your phone\". Shown in their notification.",
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["code", "text", "secret"],
+                        "description": "code (number pad, default), text, or secret (masked; \
+        needs target).",
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Snapshot ref (@e5) or CSS selector of the field to type \
+        the value into.",
+                    },
+                    "submit": {
+                        "type": "boolean",
+                        "description": "Press Enter after typing it (default false).",
+                    },
+                    "wait_seconds": {
+                        "type": "integer",
+                        "description": "How long to wait for them, 10-900 seconds (default 300).",
+                    },
+                },
+                "required": ["reason"],
+                "additionalProperties": false,
+            },
+        }),
+        json!({
             "name": "browser_close",
             "description": "Close this session's browser tab and its control daemon. Other \
         sessions' tabs in a shared project browser stay open; the project window closes after its \
@@ -2997,6 +3183,16 @@ mod tests {
     }
 
     #[test]
+    fn request_input_never_returns_a_secret_and_checks_its_arguments() {
+        let secret = tool_request_input(&json!({"reason": "Your password", "kind": "secret"}));
+        assert!(secret.unwrap_err().contains("never returned"));
+        let kind = tool_request_input(&json!({"reason": "Code", "kind": "pin"}));
+        assert!(kind.unwrap_err().contains("kind must be"));
+        let reason = tool_request_input(&json!({"reason": "  "}));
+        assert!(reason.is_err());
+    }
+
+    #[test]
     fn a_takeover_blocks_every_page_tool_including_reads() {
         for tool in tool_definitions() {
             let name = tool["name"].as_str().unwrap();
@@ -3019,7 +3215,7 @@ mod tests {
     #[test]
     fn tool_definitions_have_valid_schemas() {
         let tools = tool_definitions();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 15);
         for tool in &tools {
             assert!(tool.get("name").and_then(Value::as_str).is_some());
             assert!(tool.get("description").and_then(Value::as_str).is_some());

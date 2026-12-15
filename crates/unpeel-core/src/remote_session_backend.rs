@@ -1598,6 +1598,10 @@ impl RemoteSessionBackend {
                 self.browser_live_effect("/mobile/browser-takeover-dismiss", bytes)
             }
             "browserLiveCopy" => self.browser_live_effect("/mobile/browser-live/copy", bytes),
+            "browserInputAnswer" => self.browser_live_effect("/mobile/browser-input", bytes),
+            "browserInputDismiss" => {
+                self.browser_live_effect("/mobile/browser-input-dismiss", bytes)
+            }
             _ => return None,
         };
         Some(result)

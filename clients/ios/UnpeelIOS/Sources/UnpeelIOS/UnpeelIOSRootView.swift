@@ -93,6 +93,26 @@ public struct UnpeelIOSRootView: View {
                     .presentationDragIndicator(.visible)
                     .interactiveDismissDisabled(false)
                 }
+            case .browserInput:
+                if let session = store.selectedSession,
+                   let ask = store.selectedBrowserInputRequest {
+                    BrowserInputSheet(
+                        ask: ask,
+                        sessionTitle: session.title,
+                        onSend: { value in
+                            try await store.answerBrowserInput(
+                                sessionID: session.id, requestID: ask.requestID, value: value
+                            )
+                        },
+                        onDismiss: {
+                            store.dismissBrowserInput(sessionID: session.id, requestID: ask.requestID)
+                        },
+                        onClose: { store.topBarSheet = nil }
+                    )
+                    .id(ask.requestID)
+                    .presentationDetents([.height(330), .medium])
+                    .presentationDragIndicator(.visible)
+                }
             case .textSelection:
                 if let payload = store.terminalTextSelection {
                     TerminalTextSelectionSheet(payload: payload) {

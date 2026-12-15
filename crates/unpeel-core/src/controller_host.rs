@@ -1884,6 +1884,10 @@ fn session_summary_with_menu_attention(
                 value["browserTakeoverReason"] = reason.into();
             }
         }
+        // The agent is asking the person for a value (browser_request_input).
+        if let Some(request) = crate::browser_live::input_request_summary(&manifest.session.id) {
+            value["browserInputRequest"] = request;
+        }
     }
     if let Some(alert) = latest_alert {
         if let Some(body) = alert.message.as_deref() {

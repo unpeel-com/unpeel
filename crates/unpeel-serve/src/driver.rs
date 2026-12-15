@@ -1442,6 +1442,9 @@ impl HostRuntime {
                         || unpeel_core::browser_live::takeover_request_pending_in(
                             &unpeel_core::session_host::session_dir(&row.id),
                         )
+                        || unpeel_core::browser_live::input_request_pending_in(
+                            &unpeel_core::session_host::session_dir(&row.id),
+                        )
                         || self.presence.any_viewer(&row.id, now)))
             });
         if let Some(line) = self.keep_awake.step(enabled, needed) {
@@ -1875,7 +1878,7 @@ impl HostRuntime {
     /// Needs-input edge for an agent asking the person to take over its
     /// browser: one Activity entry plus the ordinary needs-input
     /// notification (suppressed for devices already viewing the Session).
-    fn announce_browser_takeover_request(&mut self, session_id: &str, reason: &str) {
+    fn announce_browser_takeover_request(&mut self, session_id: &str, body: &str) {
         let Some(row) = self
             .model
             .rows
@@ -1886,7 +1889,7 @@ impl HostRuntime {
             return;
         };
         let now = now_ms();
-        let body = format!("Take over the browser: {reason}");
+        let body = body.to_owned();
         self.append_activity(
             &row,
             unpeel_core::activity_log::ActivityLogKind::NeedsInput,

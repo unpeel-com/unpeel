@@ -463,6 +463,7 @@ fn expired_lease_is_not_live() {
         holder: "h".into(),
         started_at_ms: 1,
         expires_at_ms: 2,
+        last_seen_ms: 1,
     };
     write_lease(&fx.env, "s1", &lease).unwrap();
     assert!(read_lease(&fx.env, "s1").is_some());
@@ -1004,4 +1005,132 @@ fn a_stalled_engine_cannot_block_writes_or_close() {
         0,
         "socket was shut down"
     );
+}
+
+fn answer(fx: &Fixture, session: &str, request_id: &str, value: &str) -> ControllerResponse {
+    let mut req = request("POST", "/mobile/browser-input", "phone");
+    req.body = json!({"sessionID": session, "requestID": request_id, "value": value});
+    call(&fx.env, &req)
+}
+
+#[test]
+fn a_person_answers_an_input_request_once_and_the_value_is_never_echoed() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = fixture("s1");
+    let dir = fx.env.session_dir("s1");
+    let id = input::write_input_request_in(
+        &dir,
+        "Enter the 6-digit code Apple sent to your phone",
+        InputKind::Code,
+    )
+    .unwrap();
+
+    // Controllers see the request (never a value) in the state reply.
+    let mut state_req = request("GET", "/mobile/browser-live/state", "phone");
+    state_req.query.insert("session_id".into(), "s1".into());
+    let shown = call(&fx.env, &state_req).body["inputRequest"].clone();
+    assert_eq!(shown["requestID"], id.as_str());
+    assert_eq!(shown["kind"], "code");
+    assert!(input::input_request_pending_in(&dir));
+    let mode = std::fs::metadata(dir.join(input::INPUT_REQUEST_FILE))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // A different request id is stale; the right one is accepted, and the
+    // reply does not carry the value.
+    let stale = answer(&fx, "s1", "other", "123456");
+    assert_eq!(stale.status, 409);
+    assert_eq!(stale.body["code"], "stale_request");
+    let accepted = answer(&fx, "s1", &id, " 123 456 ");
+    assert_eq!(accepted.status, 200, "{:?}", accepted.body);
+    assert!(!accepted.body.to_string().contains("123"));
+    let mode = std::fs::metadata(dir.join(input::INPUT_ANSWER_FILE))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // Answered: the request stops showing, and a second answer is refused.
+    assert!(!input::input_request_pending_in(&dir));
+    assert_eq!(answer(&fx, "s1", &id, "999999").body["code"], "no_request");
+
+    // The waiting call consumes it exactly once (code spaces dropped).
+    assert_eq!(input::take_input_answer_in(&dir, "other"), None);
+    assert_eq!(
+        input::take_input_answer_in(&dir, &id).as_deref(),
+        Some("123456")
+    );
+    assert!(!dir.join(input::INPUT_ANSWER_FILE).exists());
+    assert_eq!(input::take_input_answer_in(&dir, &id), None);
+}
+
+#[test]
+fn an_input_request_can_be_declined_and_a_stale_one_is_ignored() {
+    let fx = fixture("s1");
+    let dir = fx.env.session_dir("s1");
+    let id = input::write_input_request_in(&dir, "Captcha text", InputKind::Text).unwrap();
+    let mut dismiss = request("POST", "/mobile/browser-input-dismiss", "mac");
+    dismiss.body = json!({"sessionID": "s1", "requestID": "other"});
+    assert_eq!(call(&fx.env, &dismiss).body["dismissed"], false);
+    dismiss.body = json!({"sessionID": "s1", "requestID": id});
+    assert_eq!(call(&fx.env, &dismiss).body["dismissed"], true);
+    assert!(!input::input_request_pending_in(&dir));
+
+    // Empty and control-character values are refused.
+    let id = input::write_input_request_in(&dir, "Captcha text", InputKind::Text).unwrap();
+    assert_eq!(answer(&fx, "s1", &id, "   ").status, 400);
+    assert_eq!(answer(&fx, "s1", &id, "a\u{7}b").status, 400);
+    input::clear_input_request_in(&dir, &id);
+    assert!(!input::input_request_pending_in(&dir));
+
+    // A request whose writer died long ago reads as none.
+    std::fs::write(
+        dir.join(input::INPUT_REQUEST_FILE),
+        json!({"requestID": "r1", "reason": "x", "kind": "code",
+               "requestedAtUnixMs": unix_ms() - REQUEST_MAX_AGE_MS - 1000})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(!input::input_request_pending_in(&dir));
+    assert_eq!(answer(&fx, "s1", "r1", "1").body["code"], "no_request");
+}
+
+#[test]
+fn a_lease_ends_when_its_holder_goes_silent() {
+    let fx = fixture("s1");
+    let now = unix_ms();
+    let held = |last_seen_ms| Lease {
+        lease_id: "l".into(),
+        holder: principal_key(&principal("mac")),
+        started_at_ms: now - 60_000,
+        expires_at_ms: now + 600_000,
+        last_seen_ms,
+    };
+    // Seen recently: still holds control.
+    write_lease(&fx.env, "s1", &held(now - 5_000)).unwrap();
+    assert!(live_lease(&fx.env, "s1").is_some());
+
+    // Silent past the limit: ended, and the file is removed.
+    write_lease(&fx.env, "s1", &held(now - HOLDER_SILENT_MS - 1_000)).unwrap();
+    assert!(live_lease(&fx.env, "s1").is_none());
+    assert!(read_lease(&fx.env, "s1").is_none());
+
+    // The holder's poll keeps it alive; another device's poll does not.
+    write_lease(&fx.env, "s1", &held(now - HOLDER_SEEN_WRITE_MS - 1_000)).unwrap();
+    note_holder_seen(&fx.env, "s1", &principal("phone"));
+    assert!(read_lease(&fx.env, "s1").unwrap().last_seen_ms < now);
+    note_holder_seen(&fx.env, "s1", &principal("mac"));
+    assert!(read_lease(&fx.env, "s1").unwrap().last_seen_ms >= now);
+
+    // A lease written before the field counts from its start.
+    std::fs::write(
+        fx.env.session_dir("s1").join(LEASE_FILE),
+        json!({"leaseID": "old", "holder": "h", "startedAtUnixMs": now - 120_000,
+               "expiresAtUnixMs": now + 600_000})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(live_lease(&fx.env, "s1").is_none());
 }

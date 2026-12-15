@@ -27,6 +27,28 @@ final class RemoteBrowserLiveTests: XCTestCase {
         XCTAssertEqual(asked.takeoverRequest?.reason, "Sign in to GitHub")
     }
 
+    func testInputRequestRoundTripsAndNeverCostsTheSummary() throws {
+        let ask = try JSONDecoder().decode(
+            RemoteBrowserInputAsk.self,
+            from: Data(#"{"requestID":"r","reason":"Enter the code Apple sent","kind":"code","requestedAtUnixMs":5}"#.utf8)
+        )
+        XCTAssertTrue(ask.isCode)
+        XCTAssertFalse(ask.isSecret)
+        XCTAssertEqual(ask.displayReason, "Enter the code Apple sent")
+        let answer = try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(RemoteBrowserInputAnswer(sessionID: "s", requestID: "r", value: "123456"))
+        ) as? [String: String]
+        XCTAssertEqual(answer, ["sessionID": "s", "requestID": "r", "value": "123456"])
+        let force = try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(RemoteBrowserTakeoverRequest(sessionID: "s", force: true))
+        ) as? [String: Any]
+        XCTAssertEqual(force?["force"] as? Bool, true)
+        let plain = try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(RemoteBrowserTakeoverRequest(sessionID: "s"))
+        ) as? [String: Any]
+        XCTAssertNil(plain?["force"])
+    }
+
     func testInputBodyMatchesHostEventShapes() throws {
         let data = try RemoteBrowserLiveWire.inputBody(
             sessionID: "s",

@@ -51,6 +51,8 @@ const SAVE_AFTER: &[&str] = &[
     "browser_wait",
     // A person may have signed in while they had control.
     "browser_request_takeover",
+    // A code the person entered may have finished a sign-in.
+    "browser_request_input",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

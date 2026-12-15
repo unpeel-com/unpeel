@@ -316,11 +316,12 @@ terminal, `_meta["io.modelcontextprotocol/related-task"]`), `tasks/list`,
 and `tasks/cancel`. 2026-07-28 clients get the
 `io.modelcontextprotocol/tasks` extension in `server/discover`; the server
 answers `resultType: "task"` only to a request that declares the extension and
-only for `browser` `request_takeover` (the one call that waits on a person),
+only for `browser` `request_takeover` and `request_input` (the calls that wait
+on a person),
 and serves `tasks/get` (terminal states inline `result`/`error`) and
 `tasks/cancel`; without the extension those methods answer `-32021`.
 Cancelling a task flips the same `mcp_cancel` token, so `request_takeover`
-withdraws its request. Tasks live in memory for the server process (TTL 30
+and `request_input` withdraw their request. Tasks live in memory for the server process (TTL 30
 min). A tool reports state through `mcp_progress::report`: a task's
 `statusMessage`, and `notifications/progress` on the request's
 `_meta.progressToken` for plain calls and 2025 tasks (2026 tasks carry no

@@ -10095,6 +10095,59 @@ final class UnpeelStore: ObservableObject {
         }
     }
 
+    /// The agent is asking the person for one value (a two-factor code;
+    /// `browser_request_input`). Shown as a card in its pane.
+    func sessionBrowserInputRequest(_ sessionID: String) -> RemoteBrowserInputAsk? {
+        guard routesSessionVerbThroughHost(sessionID),
+              remoteHostRuntime.supportsHostOperation(RemoteControlProtocol.browserInputCapability)
+        else { return nil }
+        return remoteSummary(for: sessionID)?.browserInputRequest
+    }
+
+    /// Send the person's value to the agent's open request. Returns nil when
+    /// accepted, else what to tell the person. The value is never kept.
+    func answerBrowserInput(sessionID: String, requestID: String, value: String) async -> String? {
+        guard let body = try? JSONEncoder().encode(
+            RemoteBrowserInputAnswer(sessionID: sessionID, requestID: requestID, value: value)
+        ) else { return "Couldn't send it." }
+        let runtime = remoteHostRuntime
+        do {
+            let data = try await runtime.resourceRequest(
+                operation: "browserInputAnswer",
+                capability: RemoteControlProtocol.browserInputCapability,
+                parameters: [:],
+                bytes: body
+            )
+            scheduleRescan(after: 0)
+            switch try BrowserLiveReply<BrowserInputAccepted>.decode(data) {
+            case .value: return nil
+            case .rejected(let status, _):
+                return status == 409
+                    ? "The agent is no longer asking for this."
+                    : "Couldn't send it. Try again."
+            }
+        } catch {
+            return "Couldn't send it. Try again."
+        }
+    }
+
+    /// Decline the agent's request for a value: it is told at once.
+    func dismissBrowserInputRequest(sessionID: String, requestID: String) {
+        guard let body = try? JSONEncoder().encode(
+            RemoteBrowserInputDismiss(sessionID: sessionID, requestID: requestID)
+        ) else { return }
+        let runtime = remoteHostRuntime
+        Task {
+            _ = try? await runtime.resourceRequest(
+                operation: "browserInputDismiss",
+                capability: RemoteControlProtocol.browserInputCapability,
+                parameters: [:],
+                bytes: body
+            )
+            await MainActor.run { self.scheduleRescan(after: 0) }
+        }
+    }
+
     func openBrowserLive(_ sessionID: String, takeOver: Bool = false) {
         guard sessionCanWatchBrowser(sessionID) else { return }
         let title = sessionsByID[sessionID]?.label ?? "Session"

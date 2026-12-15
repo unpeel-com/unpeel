@@ -642,6 +642,29 @@ public struct RemoteMacClient: Sendable {
         )
     }
 
+    /// Answer the agent's request for one value. Capability `browser.input`.
+    /// The reply never echoes the value.
+    public func answerBrowserInput(sessionID: String, requestID: String, value: String) async throws {
+        _ = try await perform(
+            path: "browser-input",
+            method: "POST",
+            body: try encoder.encode(
+                RemoteBrowserInputAnswer(sessionID: sessionID, requestID: requestID, value: value)
+            )
+        )
+    }
+
+    /// Decline the agent's request for a value. Capability `browser.input`.
+    public func dismissBrowserInput(sessionID: String, requestID: String) async throws {
+        _ = try await perform(
+            path: "browser-input-dismiss",
+            method: "POST",
+            body: try encoder.encode(
+                RemoteBrowserInputDismiss(sessionID: sessionID, requestID: requestID)
+            )
+        )
+    }
+
     /// The page's selected text (or the focused field's selection), for the
     /// lease holder's clipboard. Capability `browser.copy`.
     public func copyBrowserSelection(sessionID: String, leaseID: String) async throws -> String {

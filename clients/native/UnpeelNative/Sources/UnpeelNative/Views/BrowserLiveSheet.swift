@@ -17,10 +17,18 @@ struct BrowserLiveSheet: View {
     let onClose: () -> Void
     /// The Host lets a person decline the agent's request.
     let canDismiss: Bool
+    /// Shows the agent's request for a value (a two-factor code) here too.
+    let store: UnpeelStore?
     @StateObject private var model: BrowserLiveModel
 
-    init(target: BrowserLiveTarget, runtime: RemoteHostRuntime, onClose: @escaping () -> Void) {
+    init(
+        target: BrowserLiveTarget,
+        runtime: RemoteHostRuntime,
+        store: UnpeelStore? = nil,
+        onClose: @escaping () -> Void
+    ) {
         self.target = target
+        self.store = store
         self.onClose = onClose
         self.canDismiss = runtime.supportsHostOperation(
             RemoteControlProtocol.browserTakeoverDismissCapability
@@ -45,6 +53,9 @@ struct BrowserLiveSheet: View {
             if let ask = model.ask, model.mode == .watching {
                 askBanner(ask)
                 Divider()
+            }
+            if let store {
+                BrowserInputSheetRow(store: store, sessionID: target.sessionID)
             }
             stage
         }

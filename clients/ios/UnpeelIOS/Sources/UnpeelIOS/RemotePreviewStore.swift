@@ -20,9 +20,58 @@ public final class RemotePreviewStore {
         return session.browserTakeoverReason
     }
 
+    /// The input requests the sheet was already opened for, per Session.
+    @ObservationIgnored private var inputShownRequests: [String: String] = [:]
+
+    /// The open Session's agent is asking the person for one value (a
+    /// two-factor code; `browser_request_input`).
+    public var selectedBrowserInputRequest: RemoteBrowserInputAsk? {
+        guard supportsBrowserInput else { return nil }
+        return selectedSession?.browserInputRequest
+    }
+
+    /// The Host accepts answers to the agent's input requests.
+    public var supportsBrowserInput: Bool {
+        guard let hostProtocol = snapshot.hostProtocol else { return false }
+        return hostProtocol.isCompatible()
+            && hostProtocol.supports(RemoteControlProtocol.browserInputCapability)
+    }
+
+    /// Open the input sheet for a new request on the open Session (once per
+    /// request; its corner button reopens it), and close it when the request
+    /// ends elsewhere.
+    private func presentInputSheetForNewRequest() {
+        for session in snapshot.sessions where session.browserInputRequest == nil {
+            inputShownRequests[session.id] = nil
+        }
+        guard let ask = selectedBrowserInputRequest, let session = selectedSession else {
+            if topBarSheet == .browserInput { topBarSheet = nil }
+            return
+        }
+        guard inputShownRequests[session.id] != ask.requestID else { return }
+        inputShownRequests[session.id] = ask.requestID
+        if topBarSheet == nil {
+            dismissTerminalKeyboard()
+            topBarSheet = .browserInput
+        }
+    }
+
+    /// Send the person's value to the agent's open request.
+    public func answerBrowserInput(sessionID: String, requestID: String, value: String) async throws {
+        try await client.answerBrowserInput(sessionID: sessionID, requestID: requestID, value: value)
+    }
+
+    /// Decline the agent's request: it is told at once.
+    public func dismissBrowserInput(sessionID: String, requestID: String) {
+        if topBarSheet == .browserInput { topBarSheet = nil }
+        let client = client
+        Task { try? await client.dismissBrowserInput(sessionID: sessionID, requestID: requestID) }
+    }
+
     /// Show the top-right request card when the open Session's agent asks
     /// for a person (`browser_request_takeover`), like the Mac's card.
     private func presentBrowserForNewTakeoverAsk() {
+        presentInputSheetForNewRequest()
         for session in snapshot.sessions where session.browserTakeoverReason == nil {
             browserShownAsks[session.id] = nil
         }

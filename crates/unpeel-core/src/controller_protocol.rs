@@ -68,6 +68,7 @@ pub const NATIVE_HOST_CAPABILITIES: &[&str] = &[
     "browser.takeover",
     "browser.takeover.dismiss",
     "browser.copy",
+    "browser.input",
 ];
 
 pub const HEADLESS_HOST_CAPABILITIES: &[&str] = &[
@@ -122,6 +123,7 @@ pub const HEADLESS_HOST_CAPABILITIES: &[&str] = &[
     "browser.takeover",
     "browser.takeover.dismiss",
     "browser.copy",
+    "browser.input",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

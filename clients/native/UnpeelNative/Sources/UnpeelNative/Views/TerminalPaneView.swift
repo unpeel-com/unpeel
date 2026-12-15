@@ -1145,6 +1145,15 @@ struct TerminalPaneContainer: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
+            .overlay(alignment: .top) {
+                // The agent asks for one value (a two-factor code). The card
+                // never takes focus by itself.
+                if let ask = store.sessionBrowserInputRequest(entry.id) {
+                    BrowserInputCard(store: store, sessionID: entry.id, ask: ask)
+                        .padding(.top, 10)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
             .overlay {
                 if let approval = store.pendingMcpApproval(forSessionID: entry.id) {
                     McpApprovalPaneOverlay(

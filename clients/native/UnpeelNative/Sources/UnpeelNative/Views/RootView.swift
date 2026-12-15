@@ -113,7 +113,7 @@ struct RootView: View {
                 RemoteFolderPicker(runtime: store.remoteHostRuntime) { store.finishRemoteFolderPicker($0) }
             }
             .sheet(item: $store.browserLiveTarget) { target in
-                BrowserLiveSheet(target: target, runtime: store.remoteHostRuntime) {
+                BrowserLiveSheet(target: target, runtime: store.remoteHostRuntime, store: store) {
                     store.browserLiveTarget = nil
                 }
             }

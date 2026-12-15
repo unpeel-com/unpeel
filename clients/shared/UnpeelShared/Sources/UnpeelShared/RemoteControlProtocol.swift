@@ -795,6 +795,9 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
     /// The agent's pending request for a person to take over its browser
     /// (`browser_request_takeover`). Additive; nil on older Hosts.
     public let browserTakeoverReason: String?
+    /// The agent is asking the person for one value (a two-factor code;
+    /// `browser_request_input`, minor 29). Additive; nil on older Hosts.
+    public let browserInputRequest: RemoteBrowserInputAsk?
     /// Latest persisted App alert when it is the Session's newest activity.
     /// Additive so older Hosts/Controllers simply omit or ignore it.
     public let latestAlertBody: String?
@@ -843,6 +846,7 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         browserOpen: Bool = false,
         browserBusy: Bool = false,
         browserTakeoverReason: String? = nil,
+        browserInputRequest: RemoteBrowserInputAsk? = nil,
         latestAlertBody: String? = nil,
         latestAlertAtUnixMs: Int64? = nil,
         cwd: String? = nil,
@@ -880,6 +884,7 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         self.browserOpen = browserOpen
         self.browserBusy = browserBusy
         self.browserTakeoverReason = browserTakeoverReason
+        self.browserInputRequest = browserInputRequest
         self.latestAlertBody = latestAlertBody
         self.latestAlertAtUnixMs = latestAlertAtUnixMs
         self.cwd = cwd
@@ -898,7 +903,7 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         case spinnerColorHex
         case hostStartedAtUnixMs
         case phoneFitColumns, phoneFitRows, phoneFitSinceUnixMs
-        case browserOpen, browserBusy, browserTakeoverReason
+        case browserOpen, browserBusy, browserTakeoverReason, browserInputRequest
         case latestAlertBody, latestAlertAtUnixMs
         case cwd
         case activitySource
@@ -941,6 +946,10 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         browserOpen = try c.decodeIfPresent(Bool.self, forKey: .browserOpen) ?? false
         browserBusy = try c.decodeIfPresent(Bool.self, forKey: .browserBusy) ?? false
         browserTakeoverReason = try c.decodeIfPresent(String.self, forKey: .browserTakeoverReason)
+        // A malformed request must never cost the summary.
+        browserInputRequest = try? c.decodeIfPresent(
+            RemoteBrowserInputAsk.self, forKey: .browserInputRequest
+        )
         latestAlertBody = try c.decodeIfPresent(String.self, forKey: .latestAlertBody)
         latestAlertAtUnixMs = try c.decodeIfPresent(Int64.self, forKey: .latestAlertAtUnixMs)
         cwd = try c.decodeIfPresent(String.self, forKey: .cwd)

@@ -296,7 +296,14 @@ Host kinds and every transport carry it).
   (`wait_ms=0`: the newest frame or `unchanged`).
 - `POST /mobile/browser-takeover` / `browser-takeover-end` take and return
   the Session's single control lease (default 10 min, max 30, holder re-take
-  renews). `POST /mobile/browser-live/input` accepts typed pointer/key/text
+  renews; `force: true`, sent only on a person's explicit Take over, moves it
+  from another of the owner's Controllers). The lease records
+  `lastSeenAtUnixMs`, refreshed (at most every 10 s) by the holder's frame
+  polls, state reads, and input; a lease whose holder has not been seen for
+  30 s has ended and is removed (`HOLDER_SILENT_MS`), so an app that quit or
+  a sheet that closed mid-request never blocks the agent until expiry. The
+  Mac and iPhone also hand back a grant that arrives after their view
+  closed. `POST /mobile/browser-live/input` accepts typed pointer/key/text
   events only from the lease holder; the Host validates and translates them.
 - While a lease is live (`<session-dir>/browser-takeover.json`), every
   Browser MCP page tool except `browser_request_takeover` and
@@ -332,6 +339,29 @@ Host kinds and every transport carry it).
   (`browser_live::sanitize_takeover_reason`: line breaks and whitespace runs
   become one space, control and format characters such as bidi overrides and
   zero-width characters are dropped, trimmed, capped at 280 characters).
+- **Agent asks for a value:** `browser_request_input {reason, kind:
+  code|text|secret, target?, submit?, wait_seconds≤900}` (also a task-capable
+  wait) is for one value the agent cannot get itself — a two-factor or SMS
+  code sent to the person's phone, a CAPTCHA answer. It records
+  `<session-dir>/browser-input-request.json` (0600, no value), POSTs
+  `/mcp/browser-input-request` (same notification path and gate as a
+  takeover request, with its own throttle key; the body is the reason), and
+  the Session shows as blocked. Summaries carry `browserInputRequest`
+  (`{requestID, reason, kind, requestedAtUnixMs}`) and the frame/state
+  replies `inputRequest`. A Controller answers with `POST
+  /mobile/browser-input {sessionID, requestID, value}` (capability
+  `browser.input`; 409 `no_request`/`stale_request`; the reply never echoes
+  the value) or declines with `POST /mobile/browser-input-dismiss`. The
+  answer goes to `<session-dir>/browser-input-answer.json` (0600), which the
+  waiting call deletes as it reads it. With `target`, Unpeel types the value
+  there through the engine's `batch` on stdin (never argv; then Enter with
+  `submit`) and the agent is told only that it was entered; the engine's
+  output is not passed on, and a failure discards the value. Without
+  `target`, a `code`/`text` value is returned; `secret` requires `target`.
+  The value never reaches `trace.log` or any other file. The iPhone opens a
+  sheet (number pad and one-time-code autofill for codes, a secure field for
+  secrets) once per request; the Mac shows a card in the pane and in the
+  Browser Live sheet, which never takes focus by itself.
 - Frames are never written anywhere: not artifacts, gallery, logs, or the
   state bus. The engine socket itself is unauthenticated loopback, so this is
   the same cooperative boundary as the rest of Browser MCP; the lease is a

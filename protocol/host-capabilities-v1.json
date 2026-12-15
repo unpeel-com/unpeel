@@ -12,9 +12,10 @@
       {
         "minor": 29,
         "release": "0.8.1",
-        "summary": "Session summaries carry additive `browserBusy` (true for a few seconds after each agent browser action) so Controllers can show the agent browsing. Browser Live copy: `POST /mobile/browser-live/copy` ({sessionID, leaseID}) returns `{text}`, the page's selected text or the focused field's selection (never a password field's, at most 64 KiB characters), to the control lease holder only. An input reply that carried a click adds `focus` (`editable`, `frame`, `none`, or `unknown`): what has keyboard focus afterwards, so a phone can raise its keyboard for text fields only. `POST /mobile/browser-takeover-dismiss` ({sessionID, requestID?}) declines the agent's open takeover request (any paired Controller): its waiting `browser_request_takeover` returns at once with \"declined\", and the Session stops showing as blocked. Frame `width`/`height` are the page's real CSS viewport even after the browser window was resized (the Host measures it when the engine's metadata disagrees with the frame's pixels).",
+        "summary": "Session summaries carry additive `browserBusy` (true for a few seconds after each agent browser action) so Controllers can show the agent browsing. Browser Live copy: `POST /mobile/browser-live/copy` ({sessionID, leaseID}) returns `{text}`, the page's selected text or the focused field's selection (never a password field's, at most 64 KiB characters), to the control lease holder only. An input reply that carried a click adds `focus` (`editable`, `frame`, `none`, or `unknown`): what has keyboard focus afterwards, so a phone can raise its keyboard for text fields only. `POST /mobile/browser-takeover-dismiss` ({sessionID, requestID?}) declines the agent's open takeover request (any paired Controller): its waiting `browser_request_takeover` returns at once with \"declined\", and the Session stops showing as blocked. An agent can ask the person for one value (`browser_request_input`: a two-factor or SMS code, a CAPTCHA answer): Session summaries carry additive `browserInputRequest` ({requestID, reason, kind: `code`|`text`|`secret`, requestedAtUnixMs}) while it waits, as do the Browser Live frame/state replies (`inputRequest`), and the Session shows as blocked. Any paired Controller answers with `POST /mobile/browser-input` ({sessionID, requestID, value}; 409 `no_request`/`stale_request` when it is no longer the open request; the reply never echoes the value) or declines with `POST /mobile/browser-input-dismiss` ({sessionID, requestID?}). The Host keeps the value only until the waiting call consumes it; when the agent named a field, Unpeel types it there and the agent never sees it. `POST /mobile/browser-takeover` accepts an additive `force: true` (a person's explicit Take over) that moves control from another of the owner's Controllers; renewals never send it. Frame `width`/`height` are the page's real CSS viewport even after the browser window was resized (the Host measures it when the engine's metadata disagrees with the frame's pixels).",
         "capabilities": [
           "browser.copy",
+          "browser.input",
           "browser.takeover.dismiss"
         ]
       },
@@ -577,6 +578,13 @@
       "id": "browser.copy",
       "method": "POST",
       "path": "/mobile/browser-live/copy",
+      "native": true,
+      "tui": true
+    },
+    {
+      "id": "browser.input",
+      "method": "POST",
+      "path": "/mobile/browser-input",
       "native": true,
       "tui": true
     }

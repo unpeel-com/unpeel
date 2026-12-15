@@ -70,6 +70,13 @@ const LEASE_FILE: &str = "browser-takeover.json";
 const REQUEST_FILE: &str = "browser-takeover-request.json";
 const REQUEST_MAX_AGE_MS: u64 = 31 * 60 * 1000;
 
+mod input;
+pub use input::{
+    clear_input_request, input_request_pending_in, input_request_still_open, input_request_summary,
+    open_input_request, take_input_answer, write_input_request, InputKind, InputRequest,
+    DEFAULT_INPUT_REASON,
+};
+
 // ---------------------------------------------------------------------------
 // Routing
 // ---------------------------------------------------------------------------
@@ -109,9 +116,10 @@ impl Env {
 
 pub(crate) fn route_in(env: &Env, request: &ControllerRequest) -> Option<ControllerResponse> {
     let result = match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/mobile/browser-live/state") => {
-            query_session(request).and_then(|id| state(env, &id))
-        }
+        ("GET", "/mobile/browser-live/state") => query_session(request).and_then(|id| {
+            note_holder_seen(env, &id, &request.principal);
+            state(env, &id)
+        }),
         ("GET", "/mobile/browser-live/frame") => query_session(request).and_then(|id| {
             let after = request
                 .query
@@ -141,7 +149,10 @@ pub(crate) fn route_in(env: &Env, request: &ControllerRequest) -> Option<Control
                     .as_deref()
                     .is_some_and(|id| id.starts_with("relay:")),
             };
-            frame(env, &id, after, Duration::from_millis(wait_ms), compact)
+            note_holder_seen(env, &id, &request.principal);
+            let reply = frame(env, &id, after, Duration::from_millis(wait_ms), compact);
+            note_holder_seen(env, &id, &request.principal);
+            reply
         }),
         ("POST", "/mobile/browser-takeover") => body_session(request).and_then(|id| {
             let seconds = match request.body.get("leaseSeconds") {
@@ -181,6 +192,26 @@ pub(crate) fn route_in(env: &Env, request: &ControllerRequest) -> Option<Control
             require_session(env, &id)?;
             let request_id = request.body.get("requestID").and_then(Value::as_str);
             let dismissed = dismiss_takeover_request_in(&env.session_dir(&id), request_id);
+            Ok(json!({ "dismissed": dismissed }))
+        }),
+        ("POST", "/mobile/browser-input") => body_session(request).and_then(|id| {
+            require_session(env, &id)?;
+            let request_id = request
+                .body
+                .get("requestID")
+                .and_then(Value::as_str)
+                .ok_or_else(|| fail(400, "requestID required"))?;
+            let value = request
+                .body
+                .get("value")
+                .and_then(Value::as_str)
+                .ok_or_else(|| fail(400, "value must be a string"))?;
+            input::answer_in(&env.session_dir(&id), request_id, value)
+        }),
+        ("POST", "/mobile/browser-input-dismiss") => body_session(request).and_then(|id| {
+            require_session(env, &id)?;
+            let request_id = request.body.get("requestID").and_then(Value::as_str);
+            let dismissed = input::dismiss_in(&env.session_dir(&id), request_id);
             Ok(json!({ "dismissed": dismissed }))
         }),
         ("POST", "/mobile/browser-live/copy") => body_session(request).and_then(|id| {
@@ -271,6 +302,7 @@ fn state(env: &Env, session_id: &str) -> Result<Value, Failure> {
         "available": available,
         "takeover": lease.as_ref().map(Lease::public_json),
         "takeoverRequest": read_request(&env.session_dir(session_id)),
+        "inputRequest": input::input_wire(&env.session_dir(session_id)),
         "viewport": viewport.map(|(w, h)| json!({ "width": w, "height": h })),
         // The active tab's top-level URL as the engine reports it (never
         // page content); null until the engine has said.
@@ -322,6 +354,7 @@ fn frame(
     let lease = live_lease(env, session_id);
     let takeover = lease.as_ref().map(Lease::public_json);
     let request = read_request(&env.session_dir(session_id));
+    let input_request = input::input_wire(&env.session_dir(session_id));
     if let Some(reason) = shared.closed.clone() {
         if shared.latest.is_none() {
             drop(shared);
@@ -352,6 +385,7 @@ fn frame(
                 "compact": compacted,
                 "takeover": takeover,
                 "takeoverRequest": request,
+                "inputRequest": input_request,
                 "url": url,
             }))
         }
@@ -361,6 +395,7 @@ fn frame(
             "unchanged": true,
             "takeover": takeover,
             "takeoverRequest": request,
+            "inputRequest": input_request,
             "url": url,
         })),
     }
@@ -437,6 +472,7 @@ fn begin_takeover(
             holder,
             started_at_ms: now,
             expires_at_ms: now + seconds * 1000,
+            last_seen_ms: now,
         },
         Some(existing) if existing.holder != holder => {
             return Err(fail_code(
@@ -447,6 +483,7 @@ fn begin_takeover(
         }
         Some(mut existing) => {
             existing.expires_at_ms = now + seconds * 1000;
+            existing.last_seen_ms = now;
             existing
         }
         None => Lease {
@@ -454,6 +491,7 @@ fn begin_takeover(
             holder,
             started_at_ms: now,
             expires_at_ms: now + seconds * 1000,
+            last_seen_ms: now,
         },
     };
     write_lease(env, session_id, &lease).map_err(|_| fail(500, "could not record takeover"))?;
@@ -501,6 +539,7 @@ fn input(
     if lease.lease_id != lease_id || lease.holder != principal_key(principal) {
         return Err(fail_code(409, "control_not_held", "take control first"));
     }
+    note_holder_seen(env, session_id, principal);
     if events.len() > MAX_INPUT_EVENTS {
         return Err(fail(400, "too many events"));
     }
@@ -534,6 +573,23 @@ fn input(
         return Ok(json!({ "accepted": events.len(), "focus": focus }));
     }
     Ok(json!({ "accepted": events.len() }))
+}
+
+/// What has keyboard focus in this Session's browser page: `editable`,
+/// `frame` (an embedded, possibly cross-origin frame such as a sign-in
+/// widget), or `none`; `None` when it cannot be asked.
+pub fn focused_element_kind(session_id: &str) -> Option<String> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    engine_eval(&Env::host(), session_id, FOCUS_SCRIPT)
+        .and_then(|out| parse_eval_string(&out))
+        .filter(|f| matches!(f.as_str(), "editable" | "frame" | "none"))
+}
+
+/// Whether a focus answer means typing would land in a field.
+pub fn focus_accepts_typing(focus: &str) -> bool {
+    matches!(focus, "editable" | "frame")
 }
 
 /// What has keyboard focus: a text field (`editable`), an embedded frame
@@ -816,6 +872,45 @@ struct Lease {
     holder: String,
     started_at_ms: u64,
     expires_at_ms: u64,
+    /// When the holder last polled a frame or sent input. A holder that
+    /// went away (an app quit, a sheet closed mid-request, a phone that
+    /// lost its connection) stops being seen, and its lease ends after
+    /// `HOLDER_SILENT_MS` instead of blocking the agent until it expires.
+    last_seen_ms: u64,
+}
+
+/// A lease whose holder has not been seen for this long has ended. Holders
+/// long-poll frames (each at most `MAX_FRAME_WAIT_MS`) and are seen at both
+/// ends of every poll, so a live viewer is never silent this long.
+const HOLDER_SILENT_MS: u64 = 30_000;
+/// The holder's last-seen time is written at most this often.
+const HOLDER_SEEN_WRITE_MS: u64 = 10_000;
+
+/// Whether `lease` still holds control at `now`: not expired, and its
+/// holder seen recently.
+fn lease_alive_at(lease: &Lease, now: u64) -> bool {
+    lease.expires_at_ms > now && now.saturating_sub(lease.last_seen_ms) <= HOLDER_SILENT_MS
+}
+
+/// Record that `principal` (if it holds this Session's live lease) is still
+/// there. Throttled; a no-op for anyone else.
+fn note_holder_seen(env: &Env, session_id: &str, principal: &ControllerPrincipal) {
+    let now = unix_ms();
+    let Some(lease) = live_lease(env, session_id) else {
+        return;
+    };
+    if now.saturating_sub(lease.last_seen_ms) < HOLDER_SEEN_WRITE_MS
+        || lease.holder != principal_key(principal)
+    {
+        return;
+    }
+    let _guard = lease_lock();
+    if let Some(mut current) = live_lease(env, session_id) {
+        if current.lease_id == lease.lease_id {
+            current.last_seen_ms = now;
+            let _ = write_lease(env, session_id, &current);
+        }
+    }
 }
 
 impl Lease {
@@ -844,11 +939,37 @@ fn read_lease_at(path: &Path) -> Option<Lease> {
         holder: value.get("holder")?.as_str()?.to_owned(),
         started_at_ms: value.get("startedAtUnixMs")?.as_u64()?,
         expires_at_ms: value.get("expiresAtUnixMs")?.as_u64()?,
+        // Leases written before this field count from their start.
+        last_seen_ms: value
+            .get("lastSeenAtUnixMs")
+            .and_then(Value::as_u64)
+            .or_else(|| value.get("startedAtUnixMs")?.as_u64())?,
     })
 }
 
+/// The Session's lease, if it still holds control. One whose holder went
+/// silent is removed, so the agent and every Controller see it as ended.
 fn live_lease(env: &Env, session_id: &str) -> Option<Lease> {
-    read_lease(env, session_id).filter(|lease| lease.expires_at_ms > unix_ms())
+    let lease = read_lease(env, session_id)?;
+    let now = unix_ms();
+    if lease_alive_at(&lease, now) {
+        return Some(lease);
+    }
+    if lease.expires_at_ms > now {
+        remove_lease_if(
+            &env.session_dir(session_id).join(LEASE_FILE),
+            &lease.lease_id,
+        );
+    }
+    None
+}
+
+/// Remove the lease file if it still holds `lease_id` (a newer lease
+/// written meanwhile stays).
+fn remove_lease_if(path: &Path, lease_id: &str) {
+    if read_lease_at(path).is_some_and(|current| current.lease_id == lease_id) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn write_lease(env: &Env, session_id: &str, lease: &Lease) -> io::Result<()> {
@@ -860,6 +981,7 @@ fn write_lease(env: &Env, session_id: &str, lease: &Lease) -> io::Result<()> {
         "holder": lease.holder,
         "startedAtUnixMs": lease.started_at_ms,
         "expiresAtUnixMs": lease.expires_at_ms,
+        "lastSeenAtUnixMs": lease.last_seen_ms,
     });
     std::fs::write(&tmp, body.to_string())?;
     std::fs::rename(&tmp, &path)
@@ -1104,7 +1226,9 @@ pub fn takeover_request_still_open(session_id: &str, request_id: &str) -> bool {
 pub fn takeover_held_since(session_id: &str, since_ms: u64) -> bool {
     valid_session_id(session_id)
         && read_lease_at(&crate::session_host::session_dir(session_id).join(LEASE_FILE))
-            .is_some_and(|lease| lease.expires_at_ms > unix_ms() && lease.started_at_ms >= since_ms)
+            .is_some_and(|lease| {
+                lease_alive_at(&lease, unix_ms()) && lease.started_at_ms >= since_ms
+            })
 }
 
 /// Milliseconds since the Unix epoch.
@@ -1115,9 +1239,22 @@ pub fn now_unix_ms() -> u64 {
 /// Browser MCP's write gate: true while a person holds a live control lease
 /// on this Session's browser.
 pub fn takeover_blocks_agent(session_id: &str) -> bool {
-    valid_session_id(session_id)
-        && read_lease_at(&crate::session_host::session_dir(session_id).join(LEASE_FILE))
-            .is_some_and(|lease| lease.expires_at_ms > unix_ms())
+    if !valid_session_id(session_id) {
+        return false;
+    }
+    let path = crate::session_host::session_dir(session_id).join(LEASE_FILE);
+    let Some(lease) = read_lease_at(&path) else {
+        return false;
+    };
+    let now = unix_ms();
+    if lease_alive_at(&lease, now) {
+        return true;
+    }
+    if lease.expires_at_ms > now {
+        // The holder went away: control returns to the agent.
+        remove_lease_if(&path, &lease.lease_id);
+    }
+    false
 }
 
 fn principal_key(principal: &ControllerPrincipal) -> String {

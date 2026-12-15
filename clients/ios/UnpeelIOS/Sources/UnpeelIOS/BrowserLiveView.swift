@@ -50,6 +50,9 @@ struct BrowserLiveView: View {
     @State private var status: Status = .connecting
     @State private var lease: RemoteBrowserTakeoverLease?
     @State private var heldElsewhere = false
+    /// The sheet closed: a take-over grant that arrives afterwards (the
+    /// request was in flight) is handed straight back, never kept.
+    @State private var gone = false
     @State private var ask: RemoteBrowserTakeoverAsk?
     /// Input waiting to go out; one request in flight keeps keys in order.
     @State private var inputQueue: [RemoteBrowserInputEvent] = []
@@ -171,7 +174,10 @@ struct BrowserLiveView: View {
         .onChange(of: ask?.requestID) { _, requestID in
             if requestID != nil { hideTyped = true }
         }
-        .onDisappear { returnControlInBackground() }
+        .onDisappear {
+            gone = true
+            returnControlInBackground()
+        }
     }
 
     private var privacyCover: some View {
@@ -693,7 +699,16 @@ struct BrowserLiveView: View {
             return
         }
         do {
-            lease = try await client.beginBrowserTakeover(sessionID: sessionID, force: true)
+            let granted = try await client.beginBrowserTakeover(sessionID: sessionID, force: true)
+            if gone {
+                let client = client
+                let sessionID = sessionID
+                Task.detached {
+                    try? await client.endBrowserTakeover(sessionID: sessionID, leaseID: granted.leaseID)
+                }
+                return
+            }
+            lease = granted
             heldElsewhere = false
             inputError = nil
         } catch let error as RemoteMacClientError where error.statusCode == 409 {
@@ -710,7 +725,12 @@ struct BrowserLiveView: View {
         let remainingMs = lease.expiresAtUnixMs - Int64(Date().timeIntervalSince1970 * 1_000)
         guard remainingMs < 120_000 else { return }
         if let renewed = try? await client.beginBrowserTakeover(sessionID: sessionID) {
-            self.lease = renewed
+            if gone {
+                // Closed while renewing: a renewal can mint a fresh lease.
+                try? await client.endBrowserTakeover(sessionID: sessionID, leaseID: renewed.leaseID)
+            } else {
+                self.lease = renewed
+            }
         }
     }
 

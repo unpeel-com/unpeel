@@ -105,6 +105,8 @@ public enum TopBarSheet: String, Identifiable {
     case gallery
     /// Live view of the Session's agent browser, with Take over.
     case browserLive
+    /// The agent asks for one value (a two-factor code).
+    case browserInput
     case textSelection
     public var id: String { rawValue }
 }
@@ -1006,6 +1008,28 @@ struct TerminalCornerButtons: View {
 
     var body: some View {
         VStack(spacing: 10) {
+            if store.selectedBrowserInputRequest != nil {
+                // The agent is waiting for a code: reopen its sheet.
+                Button {
+                    dismissTerminalKeyboard()
+                    store.topBarSheet = .browserInput
+                } label: {
+                    Image(systemName: "number")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .overlay(alignment: .topTrailing) {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 9, height: 9)
+                                .offset(x: -7, y: 7)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .iosCircularGlassControl()
+                .accessibilityLabel("The agent needs a value from you")
+            }
             if session.isAgentSession {
                 Button {
                     dismissTerminalKeyboard()

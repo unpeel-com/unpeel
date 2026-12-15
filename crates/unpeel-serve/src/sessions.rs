@@ -319,7 +319,8 @@ fn derive_status_with_source(
     // request_takeover call). Show it as attention like any other blocker.
     if running
         && matches!(status, Status::Busy | Status::Idle)
-        && unpeel_core::browser_live::takeover_request_pending_in(dir)
+        && (unpeel_core::browser_live::takeover_request_pending_in(dir)
+            || unpeel_core::browser_live::input_request_pending_in(dir))
     {
         return (Status::Attention, source);
     }
@@ -1890,6 +1891,12 @@ pub fn mobile_snapshot(
                     {
                         obj.insert("browserTakeoverReason".into(), reason.into());
                     }
+                }
+                // The agent is asking the person for a value (a 2FA code):
+                // `{requestID, reason, kind, requestedAtUnixMs}`, additive,
+                // with or without a browser open. Never the value.
+                if let Some(request) = unpeel_core::browser_live::input_request_summary(&row.id) {
+                    obj.insert("browserInputRequest".into(), request);
                 }
             }
             // Launch working directory, so a Controller can seed its pane's

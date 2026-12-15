@@ -151,7 +151,12 @@ final class BrowserLiveModel: ObservableObject {
         )
     }
 
+    /// `stop()` ran (the sheet closed). A take-over grant that lands
+    /// afterwards was requested while open and is handed straight back.
+    private(set) var stopped = false
+
     func start() {
+        stopped = false
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
             await self?.pollFrames()
@@ -160,6 +165,7 @@ final class BrowserLiveModel: ObservableObject {
 
     /// Stop watching and hand control back. Idempotent.
     func stop() {
+        stopped = true
         pollTask?.cancel()
         pollTask = nil
         pending.removeAll()
@@ -299,6 +305,17 @@ final class BrowserLiveModel: ObservableObject {
             )
             switch try BrowserLiveReply<RemoteBrowserTakeoverLease>.decode(data) {
             case .value(let granted):
+                guard !stopped else {
+                    // Closed while the request was in flight: never keep a
+                    // lease nobody is looking at (it would block the agent).
+                    _ = try? await perform(
+                        "browserTakeoverEnd",
+                        RemoteControlProtocol.browserTakeoverCapability,
+                        [:],
+                        Self.endBody(sessionID: sessionID, leaseID: granted.leaseID)
+                    )
+                    return
+                }
                 lease = granted
                 mode = .controlling
             case .rejected(let status, let message):

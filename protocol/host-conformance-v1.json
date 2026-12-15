@@ -1205,6 +1205,42 @@
       }
     },
     {
+      "id": "browser-input.missing-session",
+      "method": "POST",
+      "path": "/mobile/browser-input",
+      "body": {},
+      "expected": {
+        "native": 400,
+        "tui": 400
+      }
+    },
+    {
+      "id": "browser-input.unknown-session",
+      "method": "POST",
+      "path": "/mobile/browser-input",
+      "body": {
+        "sessionID": "no-such-session",
+        "requestID": "r1",
+        "value": "123456"
+      },
+      "expected": {
+        "native": 404,
+        "tui": 404
+      }
+    },
+    {
+      "id": "browser-input-dismiss.unknown-session",
+      "method": "POST",
+      "path": "/mobile/browser-input-dismiss",
+      "body": {
+        "sessionID": "no-such-session"
+      },
+      "expected": {
+        "native": 404,
+        "tui": 404
+      }
+    },
+    {
       "id": "browser-takeover-end.missing-session",
       "method": "POST",
       "path": "/mobile/browser-takeover-end",

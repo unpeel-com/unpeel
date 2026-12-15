@@ -54,8 +54,9 @@ impl HookEventMessage {
     }
 
     /// An agent's Browser MCP asked the person to take over its browser
-    /// (`browser_request_takeover`). Carried on the hook channel like the
-    /// state ping; `tool_name` holds the agent's reason.
+    /// (`browser_request_takeover`) or for a value (`browser_request_input`).
+    /// Carried on the hook channel like the state ping; `tool_name` holds
+    /// the notification body (built from the agent's sanitized reason).
     pub fn browser_takeover_request(session_id: &str, reason: &str) -> Self {
         Self {
             session_id: session_id.to_owned(),
@@ -349,7 +350,7 @@ fn handle_mcp(
             }
             approve(outcome, stream);
         }
-        "/mcp/browser-takeover-request" => {
+        path @ ("/mcp/browser-takeover-request" | "/mcp/browser-input-request") => {
             let Some(session_id) = field("session_id").filter(|id| {
                 !id.contains('/')
                     && !id.contains("..")
@@ -366,25 +367,45 @@ fn handle_mcp(
             // from the Session's own request file (sanitized on read), the
             // request must be fresh, and each Session notifies at most once
             // per request and once per throttle window.
-            let Some(request) = unpeel_core::browser_live::open_takeover_request(&session_id)
-            else {
+            // An input request (`browser_request_input`: a code to enter)
+            // takes the same path with its own throttle key; its body is
+            // the agent's reason, which already says what to enter.
+            let wants_input = path == "/mcp/browser-input-request";
+            let request = if wants_input {
+                unpeel_core::browser_live::open_input_request(&session_id)
+                    .map(|request| (request.request_id, request.requested_at_ms, request.reason))
+            } else {
+                unpeel_core::browser_live::open_takeover_request(&session_id).map(|request| {
+                    (
+                        request.request_id,
+                        request.requested_at_ms,
+                        format!("Take over the browser: {}", request.reason),
+                    )
+                })
+            };
+            let Some((request_id, requested_at_ms, body)) = request else {
                 respond(stream, "200 OK", r#"{"ok":true,"notified":false}"#);
                 return;
             };
-            let fresh = unix_ms().saturating_sub(request.requested_at_ms)
+            let gate_key = if wants_input {
+                format!("{session_id}#input")
+            } else {
+                session_id.clone()
+            };
+            let fresh = unix_ms().saturating_sub(requested_at_ms)
                 <= BROWSER_TAKEOVER_FRESH.as_millis() as u64;
             let admitted = fresh
                 && takeover_notify_gate()
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .admit(&session_id, &request.request_id, std::time::Instant::now());
+                    .admit(&gate_key, &request_id, std::time::Instant::now());
             if !admitted {
                 respond(stream, "200 OK", r#"{"ok":true,"notified":false}"#);
                 return;
             }
             let _ = events.send(HookEventMessage::browser_takeover_request(
                 &session_id,
-                &request.reason,
+                &body,
             ));
             respond(stream, "200 OK", r#"{"ok":true}"#);
         }

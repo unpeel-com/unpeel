@@ -35,7 +35,7 @@ fn is_request_takeover(params: &Value) -> bool {
             .pointer("/arguments/action")
             .and_then(Value::as_str)
             .map(str::trim)
-            == Some("request_takeover")
+            .is_some_and(|action| matches!(action, "request_takeover" | "request_input"))
 }
 
 fn declares_tasks_extension(params: &Value) -> bool {

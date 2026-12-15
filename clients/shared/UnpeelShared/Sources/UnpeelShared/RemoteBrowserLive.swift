@@ -15,6 +15,61 @@ public extension RemoteControlProtocol {
     /// `POST /mobile/browser-takeover-dismiss` (minor 29): decline the
     /// agent's takeover request.
     static let browserTakeoverDismissCapability = "browser.takeover.dismiss"
+    /// `POST /mobile/browser-input` / `browser-input-dismiss` (minor 29):
+    /// answer or decline the agent's request for one value.
+    static let browserInputCapability = "browser.input"
+}
+
+/// An agent asking the person for one value it cannot get itself
+/// (`browser_request_input`): a two-factor or SMS code, a CAPTCHA answer.
+/// Carries no value, ever.
+public struct RemoteBrowserInputAsk: Codable, Equatable, Sendable {
+    public let requestID: String
+    public let reason: String
+    /// `code` (number pad), `text`, or `secret` (masked). Unknown kinds
+    /// read as text.
+    public let kind: String
+    public let requestedAtUnixMs: UInt64
+
+    public init(requestID: String, reason: String, kind: String, requestedAtUnixMs: UInt64) {
+        self.requestID = requestID
+        self.reason = reason
+        self.kind = kind
+        self.requestedAtUnixMs = requestedAtUnixMs
+    }
+
+    public var isCode: Bool { kind == "code" }
+    public var isSecret: Bool { kind == "secret" }
+
+    /// The reason as shown to a person (bounded, one paragraph).
+    public var displayReason: String {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "The agent needs a value from you." : String(trimmed.prefix(500))
+    }
+}
+
+/// `POST /mobile/browser-input`. The reply never echoes the value.
+public struct RemoteBrowserInputAnswer: Codable, Equatable, Sendable {
+    public let sessionID: String
+    public let requestID: String
+    public let value: String
+
+    public init(sessionID: String, requestID: String, value: String) {
+        self.sessionID = sessionID
+        self.requestID = requestID
+        self.value = value
+    }
+}
+
+/// `POST /mobile/browser-input-dismiss`: the person declines.
+public struct RemoteBrowserInputDismiss: Codable, Equatable, Sendable {
+    public let sessionID: String
+    public let requestID: String?
+
+    public init(sessionID: String, requestID: String?) {
+        self.sessionID = sessionID
+        self.requestID = requestID
+    }
 }
 
 /// The Session's control lease, when a person holds one.
