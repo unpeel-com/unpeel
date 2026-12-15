@@ -162,8 +162,13 @@ final class SessionSchedulesModel {
         return list.compactMap(SessionSchedule.init(json:))
     }
 
+    /// Schedules that type into this Session, plus those its agent set up
+    /// for another Session (`created_by: "session:<id>"`) — both rows show
+    /// the clock and can manage it.
     func schedules(forSession sessionID: String) -> [SessionSchedule] {
-        schedules.filter { $0.sessionID == sessionID }
+        schedules.filter {
+            $0.sessionID == sessionID || $0.createdBy == "session:" + sessionID
+        }
     }
 
     // MARK: Edits (the user's): locked read-modify-write, unknown keys kept.

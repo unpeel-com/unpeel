@@ -1177,12 +1177,22 @@ public final class RemotePreviewStore {
     /// Every schedule bound to this Session, on ones first.
     public func schedules(forSession sessionID: String) -> [RemoteScheduleSummary] {
         (snapshot.schedules ?? [])
-            .filter { $0.sessionID == sessionID }
+            .filter { Self.schedule($0, belongsTo: sessionID) }
             .sorted { $0.enabled && !$1.enabled }
     }
 
     public func hasEnabledSchedule(_ sessionID: String) -> Bool {
-        snapshot.schedules?.contains { $0.sessionID == sessionID && $0.enabled } ?? false
+        snapshot.schedules?.contains {
+            Self.schedule($0, belongsTo: sessionID) && $0.enabled
+        } ?? false
+    }
+
+    /// A schedule shows on the Session it types into and on the Session
+    /// whose agent set it up (`createdBy: "session:<id>"`).
+    private static func schedule(
+        _ schedule: RemoteScheduleSummary, belongsTo sessionID: String
+    ) -> Bool {
+        schedule.sessionID == sessionID || schedule.createdBy == "session:" + sessionID
     }
 
     /// Send one schedule edit, then refresh so the sheet and badge update

@@ -3595,22 +3595,24 @@ private struct SessionCommandIconPresentation: View {
         Group {
             if items.isEmpty {
                 SessionCommandIcon(command: command)
-                    .overlay(alignment: .bottomTrailing) {
-                        if scheduled {
-                            Image(systemName: "clock.fill")
-                                .font(.system(size: 7, weight: .bold))
-                                .foregroundStyle(Theme.foreground)
-                                .padding(1)
-                                .background(Circle().fill(Theme.terminalBackground))
-                                .offset(x: 3, y: 3)
-                                .help("Has scheduled work")
-                                .accessibilityLabel("Has scheduled work")
-                        }
-                    }
                     .transition(.scale(scale: 0.82).combined(with: .opacity))
             } else {
                 SessionCommandIconStack(items: items, onFocus: onFocus)
                     .transition(.scale(scale: 0.82).combined(with: .opacity))
+            }
+        }
+        // Top-right of the mark: this Session has scheduled messages (to
+        // it, or set up by its agent).
+        .overlay(alignment: .topTrailing) {
+            if scheduled {
+                ChromeIconView(icon: .clock, size: 9)
+                    .frame(width: 9, height: 9)
+                    .foregroundStyle(Theme.foreground)
+                    .padding(1)
+                    .background(Circle().fill(Theme.terminalBackground))
+                    .offset(x: 4, y: -4)
+                    .help("Has scheduled messages")
+                    .accessibilityLabel("Has scheduled messages")
             }
         }
         .animation(
