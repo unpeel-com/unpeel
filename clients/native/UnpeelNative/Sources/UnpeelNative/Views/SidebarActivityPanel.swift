@@ -196,6 +196,14 @@ struct SidebarActivityPanel: View {
         func add(_ item: ActivityListItem) {
             if seen.insert(item.id).inserted { items.append(item) }
         }
+        if store.activitySidebarMode == .scheduled {
+            // The clock's list: schedules only.
+            if !schedules.isEmpty {
+                add(.header("Scheduled"))
+                schedules.forEach { add(.schedule($0)) }
+            }
+            return items
+        }
         let recent = recentEntries
         if recentLoading && activity.rowCount == 0 {
             // Nothing knowable yet: skeleton only, no empty-state flash.
@@ -220,10 +228,6 @@ struct SidebarActivityPanel: View {
         } else if !recent.isEmpty {
             add(.header("Recent"))
             recent.forEach { add(.recent($0)) }
-        }
-        if !schedules.isEmpty {
-            add(.header("Scheduled"))
-            schedules.forEach { add(.schedule($0)) }
         }
         return items
     }
@@ -433,10 +437,13 @@ struct SidebarActivityPanel: View {
 
     private var emptyState: some View {
         VStack(spacing: 6) {
-            Text("No active sessions")
+            let scheduled = store.activitySidebarMode == .scheduled
+            Text(scheduled ? "Nothing scheduled" : "No active sessions")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.foreground)
-            Text("Active, unread, and recent sessions show up here.")
+            Text(scheduled
+                 ? "Ask an agent to schedule a message, or use unpeel schedules add."
+                 : "Active, unread, and recent sessions show up here.")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.mutedForeground)
                 .multilineTextAlignment(.center)
@@ -608,7 +615,8 @@ struct SidebarActivityFooter: View {
     var body: some View {
         let finished = model.activity.finished
         HStack(spacing: 2) {
-            if !finished.isEmpty, store.canMarkActivityItemsRead(finished) {
+            if store.activitySidebarMode == .activity,
+               !finished.isEmpty, store.canMarkActivityItemsRead(finished) {
                 ActivityMenuFooterRow(
                     title: "Mark all as read",
                     systemImage: "checkmark",

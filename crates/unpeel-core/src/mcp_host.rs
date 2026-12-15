@@ -1908,7 +1908,8 @@ pub(crate) fn legacy_sessions_tool_definitions() -> Vec<Value> {
         transcripted, notifying). Use this instead of OS schedulers (launchd, cron, systemd \
         timers) when the user asks for something recurring or later, e.g. 'every morning \
         check X' or 'remind me in 30 minutes'. The default target is your own session: the \
-        text arrives in your conversation prefixed with '[scheduled message, id:<id>, <when>]'. \
+        text arrives in your conversation prefixed with '[scheduled message, id:<id>, <when>]' (text starting with '/' is \
+        typed bare so a slash command runs). \
         Write the text as a complete, self-contained instruction — when it arrives you may \
         have little context left. Give exactly one timing: time (daily \"HH:MM\", optionally \
         with weekdays), every_minutes (min 5), at (once, \"YYYY-MM-DD HH:MM\" local time), or \

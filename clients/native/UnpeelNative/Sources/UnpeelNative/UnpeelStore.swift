@@ -397,6 +397,11 @@ final class UnpeelStore: ObservableObject {
     /// spinner/bell. Deliberately not persisted.
     @Published var activitySidebarVisible = false
 
+    /// What the temporary sidebar list shows: Activity (spinner/bell) or
+    /// the Session schedules (the clock button beside it).
+    enum ActivitySidebarMode { case activity, scheduled }
+    @Published var activitySidebarMode: ActivitySidebarMode = .activity
+
     /// Session schedules (`schedules.json`, run by the Host worker): the
     /// project tree's clock badge and schedule menu, and the Activity list's
     /// Scheduled section. Local only until the Host protocol carries them.
@@ -440,11 +445,18 @@ final class UnpeelStore: ObservableObject {
     }
 
     func toggleActivitySidebar() {
-        if activitySidebarVisible && !sidebarCollapsed {
+        toggleActivitySidebar(.activity)
+    }
+
+    /// The spinner and the clock each toggle their own list; clicking the
+    /// other one while the sidebar shows a list switches instead of closing.
+    func toggleActivitySidebar(_ mode: ActivitySidebarMode) {
+        if activitySidebarVisible && !sidebarCollapsed && activitySidebarMode == mode {
             activitySidebarVisible = false
         } else {
             if settingsVisible { closeSettings() }
             if sidebarCollapsed { sidebarCollapsed = false }
+            activitySidebarMode = mode
             activitySidebarVisible = true
         }
     }

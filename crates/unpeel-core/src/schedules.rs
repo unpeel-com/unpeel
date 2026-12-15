@@ -524,12 +524,19 @@ pub fn envelope(schedule: &Schedule) -> String {
 /// a plain shell would try to run the header line as a command.
 pub fn deliver(schedule: &Schedule, with_envelope: bool) -> Result<(), String> {
     let text = crate::session_input::sanitize_paste_text(&schedule.text);
-    let body = if with_envelope {
+    let body = if with_envelope && !is_slash_command(&text) {
         format!("{}\n{}", envelope(schedule), text)
     } else {
         text
     };
     crate::session_input::deliver_sanitized_text(&schedule.session_id, &body, true)
+}
+
+/// A message that IS a command for the agent (`/loop 5m …`, `/compact`):
+/// the header line in front would turn it into ordinary prompt text, so it
+/// is typed bare.
+pub fn is_slash_command(text: &str) -> bool {
+    text.trim_start().starts_with('/')
 }
 
 /// JSON for MCP / CLI listings: stored fields plus readable times.
@@ -857,5 +864,13 @@ mod tests {
         assert_eq!(raw["schedules"][0]["colour"], "red");
         assert_eq!(raw["schedules"][0]["enabled"], false);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slash_commands_skip_the_header() {
+        assert!(is_slash_command("/loop 5m check the deploy"));
+        assert!(is_slash_command("  /compact"));
+        assert!(!is_slash_command("check /var/log"));
+        assert!(!is_slash_command("[note] /x"));
     }
 }

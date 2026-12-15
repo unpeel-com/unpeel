@@ -208,6 +208,8 @@ writing OS scheduler jobs (launchd, cron) that ran invisible headless copies.
 - The `[scheduled message, id:…, <when>]` header is added only when the
   Session has a detected agent runtime (`active_runtime_id`); a plain shell
   gets just the text, which it would otherwise try to run as a command.
+  Text starting with `/` (`/loop 5m …`, `/compact`) is a command for the
+  agent and is always typed bare, so the slash command still runs.
 - Policy: an agent may schedule its own Session without a prompt (a
   delayed, user-visible reminder, not a self-write loop); another Session
   follows the `send_text` write policy. Agents update/remove only schedules

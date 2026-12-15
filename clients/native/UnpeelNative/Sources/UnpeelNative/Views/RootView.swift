@@ -345,9 +345,21 @@ struct RootView: View {
             // cross-workspace Activity list (SidebarActivityPanel).
             TitlebarActivityMenuButton(
                 model: store.globalActivityMenu,
-                isActive: store.activitySidebarVisible && !store.sidebarCollapsed,
-                onToggle: { store.toggleActivitySidebar() }
+                isActive: store.activitySidebarVisible && !store.sidebarCollapsed
+                    && store.activitySidebarMode == .activity,
+                onToggle: { store.toggleActivitySidebar(.activity) }
             )
+
+            // Only while something is scheduled: opens the sidebar on the
+            // schedules list.
+            if !store.visibleSchedules.isEmpty {
+                TitlebarScheduledButton(
+                    anyEnabled: store.visibleSchedules.contains(where: \.enabled),
+                    isActive: store.activitySidebarVisible && !store.sidebarCollapsed
+                        && store.activitySidebarMode == .scheduled,
+                    onToggle: { store.toggleActivitySidebar(.scheduled) }
+                )
+            }
 
             if store.selectedHostScope == .local {
                 // ⇧⌘R jumps straight to the Local recent-activity page.
@@ -789,6 +801,38 @@ struct TitlebarActivityMenuButton: View {
         .help(isActive
               ? "Back to workspace"
               : (activity.blockers.isEmpty ? "Active sessions" : "Session blocked"))
+        .animation(.easeInOut(duration: 0.12), value: hovering)
+    }
+}
+
+/// Titlebar clock beside the activity spinner: toggles the sidebar's
+/// Scheduled list. Muted when every schedule is paused.
+struct TitlebarScheduledButton: View {
+    let anyEnabled: Bool
+    let isActive: Bool
+    let onToggle: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onToggle) {
+            Image(systemName: "clock")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(
+                    hovering || isActive ? Theme.foreground
+                        : anyEnabled ? Theme.genericSpinner : Theme.mutedForeground
+                )
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(hovering || isActive ? Theme.hoverRow : .clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .compatFocusEffectDisabled()
+        .onHover { hovering = $0 }
+        .help(isActive ? "Back to workspace" : "Scheduled messages")
         .animation(.easeInOut(duration: 0.12), value: hovering)
     }
 }
