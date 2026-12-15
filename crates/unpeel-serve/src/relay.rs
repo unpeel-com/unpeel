@@ -996,6 +996,24 @@ fn dispatch(
     if !tunneled.path.starts_with("/mobile/") || tunneled.path == "/mobile/pair" {
         return (404, r#"{"error":"not found"}"#.into());
     }
+    // A Browser Live frame long-poll may hold a worker for up to 25 s; past
+    // the per-connection/global cap it is answered at once instead
+    // (`wait_ms=0`: the newest frame, or the ordinary `unchanged` reply).
+    let mut query: HashMap<String, String> = tunneled.query.iter().cloned().collect();
+    let _long_poll = if tunneled.path == BROWSER_LIVE_FRAME_PATH
+        && query
+            .get("wait_ms")
+            .and_then(|raw| raw.parse::<u64>().ok())
+            .is_some_and(|wait| wait > 0)
+    {
+        let slot = frame_long_polls().acquire(replay_namespace, conn_id);
+        if slot.is_none() {
+            query.insert("wait_ms".into(), "0".into());
+        }
+        slot
+    } else {
+        None
+    };
     let request = Request {
         request_id: Some(format!(
             "relay:{replay_namespace}:{conn_id}:{}",
@@ -1003,7 +1021,7 @@ fn dispatch(
         )),
         method: tunneled.method.clone(),
         path: tunneled.path.clone(),
-        query: tunneled.query.iter().cloned().collect(),
+        query,
         headers: request_headers(tunneled),
         body: tunneled.body.clone(),
         keep_alive: false,
@@ -1027,9 +1045,84 @@ fn dispatch(
     )
 }
 
+const BROWSER_LIVE_FRAME_PATH: &str = "/mobile/browser-live/frame";
+/// Browser Live frame long-polls one relay connection may park at once.
+const FRAME_LONG_POLLS_PER_CONNECTION: usize = 1;
+/// Browser Live frame long-polls across every relay connection: at most this
+/// many of the `DISPATCH_WORKERS` may be parked on frames, so session I/O and
+/// other Link requests always have workers.
+const FRAME_LONG_POLLS_GLOBAL: usize = 2;
+
+/// Counts parked Browser Live frame long-polls, per relay connection and in
+/// total. A slot is released when its guard drops.
+#[derive(Default)]
+struct LongPollGate {
+    inner: Mutex<LongPollCounts>,
+}
+
+#[derive(Default)]
+struct LongPollCounts {
+    total: usize,
+    per_connection: HashMap<(String, u32), usize>,
+}
+
+struct LongPollSlot<'a> {
+    gate: &'a LongPollGate,
+    key: (String, u32),
+}
+
+impl LongPollGate {
+    fn acquire(&self, namespace: &str, conn_id: u32) -> Option<LongPollSlot<'_>> {
+        let key = (namespace.to_owned(), conn_id);
+        let mut counts = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let held = counts.per_connection.get(&key).copied().unwrap_or(0);
+        if counts.total >= FRAME_LONG_POLLS_GLOBAL || held >= FRAME_LONG_POLLS_PER_CONNECTION {
+            return None;
+        }
+        counts.total += 1;
+        *counts.per_connection.entry(key.clone()).or_insert(0) += 1;
+        Some(LongPollSlot { gate: self, key })
+    }
+}
+
+impl Drop for LongPollSlot<'_> {
+    fn drop(&mut self) {
+        let mut counts = self.gate.inner.lock().unwrap_or_else(|p| p.into_inner());
+        counts.total = counts.total.saturating_sub(1);
+        if let Some(held) = counts.per_connection.get_mut(&self.key) {
+            *held = held.saturating_sub(1);
+            if *held == 0 {
+                counts.per_connection.remove(&self.key);
+            }
+        }
+    }
+}
+
+fn frame_long_polls() -> &'static LongPollGate {
+    static GATE: std::sync::OnceLock<LongPollGate> = std::sync::OnceLock::new();
+    GATE.get_or_init(LongPollGate::default)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_live_long_polls_are_capped_per_connection_and_globally() {
+        const { assert!(FRAME_LONG_POLLS_GLOBAL < DISPATCH_WORKERS) };
+        let gate = LongPollGate::default();
+        let a1 = gate.acquire("ns", 1).expect("first poll on connection 1");
+        assert!(gate.acquire("ns", 1).is_none(), "one parked poll per connection");
+        let b1 = gate.acquire("ns", 2).expect("connection 2 gets a slot");
+        assert!(gate.acquire("ns", 3).is_none(), "global cap reached");
+        assert!(gate.acquire("other", 9).is_none(), "global cap spans namespaces");
+        drop(a1);
+        let c1 = gate.acquire("ns", 3).expect("a released slot is reusable");
+        drop((b1, c1));
+        let counts = gate.inner.lock().unwrap();
+        assert_eq!(counts.total, 0);
+        assert!(counts.per_connection.is_empty());
+    }
 
     #[test]
     fn outstanding_requests_shorten_the_socket_wait() {

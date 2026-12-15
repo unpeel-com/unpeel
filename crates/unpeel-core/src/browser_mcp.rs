@@ -408,25 +408,24 @@ pub(crate) fn tools_call(params: &Value) -> Result<Value, Value> {
     }
 }
 
-/// Tools that act on the page. While a person holds this Session's takeover
-/// lease (`browser_live`), these refuse instead of racing the human; reads
-/// (snapshot, get, screenshot, console) still answer.
-const TAKEOVER_BLOCKED_TOOLS: &[&str] = &[
-    "browser_open",
-    "browser_click",
-    "browser_fill",
-    "browser_type",
-    "browser_press",
-    "browser_scroll",
-    "browser_close",
-];
+/// Browser tools that still answer while a person holds this Session's
+/// takeover lease (`browser_live`). Everything else that touches the page —
+/// acting on it *and* reading it (snapshot, get, screenshot, console, wait,
+/// and any later tool) — refuses instead, so the agent can neither race the
+/// person nor read what they type (a password field's value, a 2FA code).
+const TAKEOVER_ALLOWED_TOOLS: &[&str] = &["browser_request_takeover", "browser_context"];
+
+fn blocked_during_takeover(name: &str) -> bool {
+    !TAKEOVER_ALLOWED_TOOLS.contains(&name)
+}
 
 pub(crate) const HUMAN_TAKEOVER_MESSAGE: &str = "blocked: human_takeover — a person has taken \
-control of this browser from Unpeel (for example to sign in or solve a check). Do not retry in \
-a loop: wait for them to return control, then browser_snapshot to see what changed.";
+control of this browser from Unpeel (for example to sign in or solve a check). While they have \
+control you can neither act on nor read the page. Do not retry in a loop: wait for them to return \
+control (browser_request_takeover waits for that), then browser_snapshot to see what changed.";
 
 pub(crate) fn run_tool(name: &str, arguments: &Value) -> Result<String, String> {
-    if TAKEOVER_BLOCKED_TOOLS.contains(&name) {
+    if blocked_during_takeover(name) {
         if let Ok(session_id) = caller_session_id() {
             if crate::browser_live::takeover_blocks_agent(&session_id) {
                 return Err(HUMAN_TAKEOVER_MESSAGE.into());
@@ -2340,7 +2339,6 @@ fn tool_console(args: &Value) -> Result<String, String> {
 
 const TAKEOVER_WAIT_DEFAULT_SECS: u64 = 300;
 const TAKEOVER_WAIT_MAX_SECS: u64 = 900;
-const TAKEOVER_REASON_MAX_CHARS: usize = 280;
 
 /// Ask a person to take over this Session's browser (a login, 2FA, CAPTCHA,
 /// payment, or anything the agent must not do itself), then wait until they
@@ -2349,12 +2347,7 @@ const TAKEOVER_REASON_MAX_CHARS: usize = 280;
 /// notification through the Host.
 fn tool_request_takeover(args: &Value) -> Result<String, String> {
     let session_id = caller_session_id()?;
-    let reason: String = required_str(args, "reason")?
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(TAKEOVER_REASON_MAX_CHARS)
-        .collect();
+    let reason = crate::browser_live::sanitize_takeover_reason(required_str(args, "reason")?);
     if reason.is_empty() {
         return Err("reason must say what the person should do.".into());
     }
@@ -2400,8 +2393,9 @@ first (browser_open), then request a takeover."
 (they may have signed in or navigated): take a fresh snapshot before acting."
             .to_string(),
         "held" => format!(
-            "A person has taken over and still has control after {wait_secs}s. Your page \
-actions stay blocked until they return it; call request_takeover again to keep waiting."
+            "A person has taken over and still has control after {wait_secs}s. Your browser \
+tools (reads included) stay blocked until they return it; call request_takeover again to keep \
+waiting."
         ),
         _ => format!(
             "No one took over within {wait_secs}s.{} Try again later, or continue without it.",
@@ -2787,8 +2781,9 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
 a human: signing in, 2FA, a CAPTCHA, a payment, or anything you must not do yourself. Never ask \
 for passwords or codes in the conversation; request a takeover instead. The person is notified \
 and sees your reason in the live browser view on their phone or Mac. This call waits until they \
-take control and return it (or wait_seconds pass); your page actions are refused while they \
-have control. Afterwards, take a fresh snapshot.",
+take control and return it (or wait_seconds pass). While they have control every other browser \
+tool is refused, reads included (snapshot, get, screenshot, console, wait): you cannot see the \
+page, or what they type, until they return it. Afterwards, take a fresh snapshot.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2961,6 +2956,21 @@ mod tests {
             load_security_at(&non_object).effective_access("session"),
             BrowserAccess::Off
         );
+    }
+
+    #[test]
+    fn a_takeover_blocks_every_page_tool_including_reads() {
+        for tool in tool_definitions() {
+            let name = tool["name"].as_str().unwrap();
+            let allowed = matches!(name, "browser_request_takeover" | "browser_context");
+            assert_eq!(blocked_during_takeover(name), !allowed, "{name}");
+        }
+        for read in ["browser_get", "browser_snapshot", "browser_screenshot", "browser_console"] {
+            assert!(blocked_during_takeover(read), "{read}");
+        }
+        // A tool added later is blocked unless deliberately allowed.
+        assert!(blocked_during_takeover("browser_eval"));
+        assert!(HUMAN_TAKEOVER_MESSAGE.starts_with("blocked: human_takeover"));
     }
 
     #[test]

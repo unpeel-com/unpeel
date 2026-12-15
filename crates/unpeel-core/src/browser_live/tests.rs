@@ -59,6 +59,48 @@ fn fixture(session: &str) -> Fixture {
 /// A fake engine stream: accepts one WebSocket client, sends a status and
 /// `frames` frame messages, then forwards every client text message to `rx`.
 fn fake_engine(env: &Env, session: &str, frames: Vec<&'static str>) -> mpsc::Receiver<Value> {
+    let messages = frames
+        .into_iter()
+        .map(|data| {
+            json!({"type":"frame","data":data,
+                   "metadata":{"deviceWidth":1280,"deviceHeight":720}})
+        })
+        .collect();
+    fake_engine_messages(env, session, messages)
+}
+
+/// Accepts the WebSocket upgrade on `stream` (server side).
+fn accept_upgrade(stream: &mut TcpStream) {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&head).to_string();
+    let key = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let accept = {
+        use sha1::Digest as _;
+        let mut hasher = sha1::Sha1::new();
+        hasher.update(key.as_bytes());
+        hasher.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+        base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
+    };
+    write!(
+        stream,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    )
+    .unwrap();
+}
+
+/// Like `fake_engine`, but sends arbitrary engine `messages` after status.
+fn fake_engine_messages(env: &Env, session: &str, messages: Vec<Value>) -> mpsc::Receiver<Value> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let key = format!("unpeel-{session}");
@@ -68,32 +110,7 @@ fn fake_engine(env: &Env, session: &str, frames: Vec<&'static str>) -> mpsc::Rec
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut head = Vec::new();
-        let mut byte = [0u8; 1];
-        while !head.ends_with(b"\r\n\r\n") {
-            stream.read_exact(&mut byte).unwrap();
-            head.push(byte[0]);
-        }
-        let head = String::from_utf8_lossy(&head).to_string();
-        let key = head
-            .lines()
-            .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
-            .unwrap()
-            .trim()
-            .to_owned();
-        let accept = {
-            use sha1::Digest as _;
-            let mut hasher = sha1::Sha1::new();
-            hasher.update(key.as_bytes());
-            hasher.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-            base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
-        };
-        write!(
-            stream,
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-             Sec-WebSocket-Accept: {accept}\r\n\r\n"
-        )
-        .unwrap();
+        accept_upgrade(&mut stream);
         let send = |stream: &mut TcpStream, value: Value| {
             let payload = value.to_string().into_bytes();
             let mut frame = vec![0x81];
@@ -113,12 +130,8 @@ fn fake_engine(env: &Env, session: &str, frames: Vec<&'static str>) -> mpsc::Rec
             &mut stream,
             json!({"type":"status","viewportWidth":1280,"viewportHeight":720}),
         );
-        for data in frames {
-            send(
-                &mut stream,
-                json!({"type":"frame","data":data,
-                       "metadata":{"deviceWidth":1280,"deviceHeight":720}}),
-            );
+        for message in messages {
+            send(&mut stream, message);
         }
         // Echo client messages (unmasked) to the test.
         loop {
@@ -194,6 +207,17 @@ fn real_frame() -> &'static str {
     Box::leak(base64::engine::general_purpose::STANDARD.encode(jpeg).into_boxed_str())
 }
 
+/// A small solid-color JPEG as base64, leaked for `fake_engine`.
+fn tiny_jpeg(shade: u8) -> &'static str {
+    let (w, h) = (32usize, 24usize);
+    let rgb = vec![shade; w * h * 3];
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 80)
+        .encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    Box::leak(base64::engine::general_purpose::STANDARD.encode(jpeg).into_boxed_str())
+}
+
 #[test]
 fn relay_viewers_get_a_compact_frame_with_the_page_size() {
     let session = format!("compact-{}", uuid::Uuid::new_v4().simple());
@@ -240,7 +264,8 @@ fn relay_viewers_get_a_compact_frame_with_the_page_size() {
 fn frame_long_poll_returns_newest_frame_then_unchanged() {
     let session = format!("frame-{}", uuid::Uuid::new_v4().simple());
     let fx = fixture(&session);
-    let _rx = fake_engine(&fx.env, &session, vec!["AAAA", "QkJC"]);
+    let (first, second) = (tiny_jpeg(10), tiny_jpeg(200));
+    let _rx = fake_engine(&fx.env, &session, vec![first, second]);
     let mut req = request("GET", "/mobile/browser-live/frame", "a");
     req.query.insert("session_id".into(), session.clone());
     req.query.insert("wait_ms".into(), "3000".into());
@@ -248,11 +273,11 @@ fn frame_long_poll_returns_newest_frame_then_unchanged() {
     let mut body = Value::Null;
     for _ in 0..20 {
         body = call(&fx.env, &req).body;
-        if body["jpegBase64"] == "QkJC" {
+        if body["jpegBase64"] == second {
             break;
         }
     }
-    assert_eq!(body["jpegBase64"], "QkJC");
+    assert_eq!(body["jpegBase64"], second);
     assert_eq!(body["width"], 1280);
     let seq = body["seq"].as_u64().unwrap();
 
@@ -485,4 +510,225 @@ fn real_engine_streams_frames_and_accepts_takeover_input() {
     }
     run(&["close"]);
     assert!(selected.contains("these"), "drag selected text: {selected:?}");
+}
+
+#[test]
+fn frames_that_are_not_bounded_jpegs_are_never_served() {
+    let session = format!("bad-{}", uuid::Uuid::new_v4().simple());
+    let fx = fixture(&session);
+    // A 65535x65535 header in a few hundred bytes (a decode bomb), a PNG
+    // signature, and plain garbage: all dropped; the valid frame after them
+    // is the only one any viewer ever sees.
+    let mut bomb = base64::engine::general_purpose::STANDARD
+        .decode(tiny_jpeg(90))
+        .unwrap();
+    let sof = bomb.windows(2).position(|w| w == [0xFF, 0xC0]).expect("SOF0");
+    bomb[sof + 5..sof + 9].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
+    let bomb: &'static str =
+        Box::leak(base64::engine::general_purpose::STANDARD.encode(bomb).into_boxed_str());
+    let png: &'static str = Box::leak(
+        base64::engine::general_purpose::STANDARD
+            .encode(b"\x89PNG\r\n\x1a\nxxxxxxxxxxxxxxxx")
+            .into_boxed_str(),
+    );
+    let good = tiny_jpeg(30);
+    let _rx = fake_engine(&fx.env, &session, vec![bomb, png, "QkJC", good]);
+    for (id, profile) in [(Some("direct:1"), "full"), (Some("relay:ns:1:2"), "compact")] {
+        let mut req = request("GET", "/mobile/browser-live/frame", "a");
+        req.id = id.map(str::to_owned);
+        req.query.insert("session_id".into(), session.clone());
+        req.query.insert("wait_ms".into(), "3000".into());
+        req.query.insert("profile".into(), profile.into());
+        let body = call(&fx.env, &req).body;
+        assert_eq!(body["seq"], 1, "only the valid frame got a seq: {body}");
+        let data = body["jpegBase64"].as_str().expect("a frame");
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+        assert!(compact::validate_jpeg(&jpeg).is_some());
+        if profile == "full" {
+            assert_eq!(data, good);
+        }
+    }
+}
+
+#[test]
+fn frame_and_state_carry_the_engine_reported_page_url() {
+    let session = format!("url-{}", uuid::Uuid::new_v4().simple());
+    let fx = fixture(&session);
+    let frame = tiny_jpeg(120);
+    let _rx = fake_engine_messages(
+        &fx.env,
+        &session,
+        vec![
+            json!({"type":"tabs","timestamp":1,"tabs":[
+                {"active":false,"tabId":"t0","url":"https://other.example/","title":"x"},
+                {"active":true,"tabId":"t1","url":"https://user:secret@accounts.example.com/login?next=1","title":"Sign in"}
+            ]}),
+            json!({"type":"frame","data":frame,
+                   "metadata":{"deviceWidth":1280,"deviceHeight":720}}),
+        ],
+    );
+    let mut req = request("GET", "/mobile/browser-live/frame", "a");
+    req.query.insert("session_id".into(), session.clone());
+    req.query.insert("wait_ms".into(), "3000".into());
+    let body = call(&fx.env, &req).body;
+    assert_eq!(body["jpegBase64"], frame);
+    assert_eq!(body["url"], "https://accounts.example.com/login?next=1");
+
+    let mut state_req = request("GET", "/mobile/browser-live/state", "a");
+    state_req.query.insert("session_id".into(), session.clone());
+    assert_eq!(
+        call(&fx.env, &state_req).body["url"],
+        "https://accounts.example.com/login?next=1"
+    );
+
+    // A later navigation message updates it.
+    let viewer = hub_viewer(&session).expect("viewer");
+    let mut seq = 0;
+    apply_engine_message(
+        &viewer,
+        &json!({"type":"url","url":"https://evil.example/\u{202E}gpj.exe"}),
+        &mut seq,
+    );
+    assert_eq!(viewer.url().as_deref(), Some("https://evil.example/gpj.exe"));
+}
+
+#[test]
+fn state_url_is_null_without_a_viewer() {
+    let fx = fixture("s1");
+    let mut req = request("GET", "/mobile/browser-live/state", "a");
+    req.query.insert("session_id".into(), "s1".into());
+    assert_eq!(call(&fx.env, &req).body["url"], Value::Null);
+}
+
+#[test]
+fn page_urls_lose_userinfo_and_are_capped() {
+    assert_eq!(
+        sanitize_page_url("https://a:b@example.com:8443/p@th?q=@#x").as_deref(),
+        Some("https://example.com:8443/p@th?q=@#x")
+    );
+    assert_eq!(
+        sanitize_page_url("http://user@host/").as_deref(),
+        Some("http://host/")
+    );
+    assert_eq!(
+        sanitize_page_url("https://example.com/a\nb\u{200B}c").as_deref(),
+        Some("https://example.com/abc")
+    );
+    assert_eq!(sanitize_page_url("about:blank").as_deref(), Some("about:blank"));
+    assert_eq!(sanitize_page_url("   "), None);
+    let long = format!("data:text/html,{}", "x".repeat(10_000));
+    assert_eq!(sanitize_page_url(&long).unwrap().chars().count(), 2_048);
+}
+
+#[test]
+fn takeover_reasons_are_sanitized_everywhere() {
+    assert_eq!(
+        sanitize_takeover_reason("  Sign in\n\nto   GitHub\u{2028}now\t "),
+        "Sign in to GitHub now"
+    );
+    // Bidi overrides/isolates, zero-width characters, and controls vanish.
+    assert_eq!(
+        sanitize_takeover_reason("Pay \u{202E}001$\u{202C} \u{2066}x\u{2069}\u{200B}\u{FEFF}\u{7}!"),
+        "Pay 001$ x!"
+    );
+    let capped = sanitize_takeover_reason(&"word ".repeat(200));
+    assert!(capped.chars().count() <= TAKEOVER_REASON_MAX_CHARS);
+    assert!(!capped.ends_with(' '));
+    assert_eq!(sanitize_takeover_reason("\u{202E}\n "), "");
+
+    // A request file written directly (bypassing the MCP tool) is
+    // sanitized on read, and a malformed request id reads as no request.
+    let fx = fixture("s1");
+    let path = fx.env.session_dir("s1").join(REQUEST_FILE);
+    let long = format!("Sign\u{202E} in\n{}", "y".repeat(5_000));
+    std::fs::write(
+        &path,
+        json!({"requestID": "r1", "reason": long, "requestedAtUnixMs": unix_ms()}).to_string(),
+    )
+    .unwrap();
+    let request = read_request(&fx.env.session_dir("s1")).expect("fresh request");
+    let reason = request["reason"].as_str().unwrap();
+    assert!(reason.starts_with("Sign in y"));
+    assert_eq!(reason.chars().count(), TAKEOVER_REASON_MAX_CHARS);
+    std::fs::write(
+        &path,
+        json!({"requestID": "r1\n<script>", "reason": "x", "requestedAtUnixMs": unix_ms()})
+            .to_string(),
+    )
+    .unwrap();
+    assert!(read_request(&fx.env.session_dir("s1")).is_none());
+    std::fs::write(
+        &path,
+        json!({"requestID": "r2", "reason": "\u{200B}", "requestedAtUnixMs": unix_ms()}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        read_request(&fx.env.session_dir("s1")).unwrap()["reason"],
+        DEFAULT_TAKEOVER_REASON
+    );
+}
+
+#[test]
+fn one_input_request_translates_to_a_bounded_message_count() {
+    let text = json!({"kind":"text","value":"x".repeat(MAX_TEXT_CHARS)});
+    // One full text event is 2 × 2048 = 4096 messages: allowed.
+    assert_eq!(translate_events(std::slice::from_ref(&text)).unwrap().len(), MAX_INPUT_MESSAGES);
+    let two = vec![text.clone(), json!({"kind":"pointer","action":"move","x":1,"y":1})];
+    assert!(translate_events(&two).is_err());
+    assert!(translate_events(&vec![text; MAX_INPUT_EVENTS]).is_err());
+}
+
+/// A loopback socket pair whose server side completed the upgrade and then
+/// never reads: a stand-in for a hung renderer.
+fn stalled_engine() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        accept_upgrade(&mut stream);
+        tx.send(stream).unwrap();
+    });
+    let client = connect_engine(port).expect("handshake");
+    let server = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    (client, server)
+}
+
+#[test]
+fn a_stalled_engine_cannot_block_writes_or_close() {
+    let (client, _server) = stalled_engine();
+    let viewer = Arc::new(Viewer::new(1, client).unwrap());
+
+    // Writes to an engine that never reads fail within the write timeout
+    // instead of blocking forever.
+    let big = vec![json!({"type":"input_keyboard","text":"x".repeat(60_000)}); 64];
+    let started = Instant::now();
+    let mut failed = false;
+    for _ in 0..200 {
+        if viewer.send_all(&big).is_err() {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed, "the stalled socket eventually refuses writes");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+
+    // close() never waits on the writer lock: it returns while another
+    // thread holds it, and shutting the socket down frees that writer.
+    let (client, mut server) = stalled_engine();
+    let viewer = Arc::new(Viewer::new(1, client).unwrap());
+    let guard = viewer.writer.lock().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let closer = Arc::clone(&viewer);
+    thread::spawn(move || {
+        closer.close("replaced");
+        tx.send(()).unwrap();
+    });
+    rx.recv_timeout(Duration::from_secs(2))
+        .expect("close returned while the writer lock was held");
+    drop(guard);
+    assert!(viewer.is_closed());
+    let mut buf = [0u8; 1];
+    server.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    assert_eq!(server.read(&mut buf).unwrap_or(0), 0, "socket was shut down");
 }

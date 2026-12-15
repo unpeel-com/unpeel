@@ -174,6 +174,7 @@ final class BrowserLiveModel: ObservableObject {
                     "wait_ms": String(Self.frameWaitMs),
                 ]
                 if let profile { parameters["profile"] = profile }
+                let started = ContinuousClock.now
                 let data = try await perform(
                     "browserLiveFrame",
                     RemoteControlProtocol.browserLiveReadCapability,
@@ -184,6 +185,12 @@ final class BrowserLiveModel: ObservableObject {
                 switch try BrowserLiveReply<RemoteBrowserLiveFrame>.decode(data) {
                 case .value(let frame):
                     apply(frame)
+                    // A Host at its long-poll cap answers at once with
+                    // "unchanged" (wait_ms=0): back off instead of spinning.
+                    if frame.unchanged == true,
+                       ContinuousClock.now - started < .seconds(1) {
+                        try await Task.sleep(for: .seconds(1))
+                    }
                 case .rejected(let status, _):
                     seq = 0
                     image = nil

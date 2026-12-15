@@ -424,6 +424,7 @@ struct BrowserLiveView: View {
         var seq: UInt64 = 0
         while !Task.isCancelled {
             do {
+                let started = ContinuousClock.now
                 let frame = try await client.browserLiveFrame(
                     sessionID: sessionID, afterSeq: seq, waitMs: 15_000
                 )
@@ -462,6 +463,12 @@ struct BrowserLiveView: View {
                 heldElsewhere = frame.takeover != nil && frame.takeover?.leaseID != lease?.leaseID
                 ask = frame.takeoverRequest
                 status = .live
+                // A Host at its long-poll cap answers at once with
+                // "unchanged" (wait_ms=0): back off instead of spinning.
+                if frame.unchanged == true,
+                   ContinuousClock.now - started < .seconds(1) {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
             } catch let error as RemoteMacClientError where error.statusCode == 409 {
                 status = .noBrowser
                 image = nil

@@ -72,7 +72,50 @@ impl HookEventMessage {
 }
 
 const BROWSER_TAKEOVER_EVENT: &str = "__browser_takeover__";
-const BROWSER_TAKEOVER_REASON_MAX: usize = 280;
+/// A takeover request older than this no longer raises a notification.
+const BROWSER_TAKEOVER_FRESH: Duration = Duration::from_secs(60);
+/// At most one takeover notification per Session in this window.
+const BROWSER_TAKEOVER_THROTTLE: Duration = Duration::from_secs(30);
+
+/// Per-Session takeover-notification throttle: one notification per
+/// request id, and none within `BROWSER_TAKEOVER_THROTTLE` of the last.
+#[derive(Default)]
+struct TakeoverNotifyGate {
+    last: std::collections::HashMap<String, (std::time::Instant, String)>,
+}
+
+impl TakeoverNotifyGate {
+    fn admit(&mut self, session_id: &str, request_id: &str, now: std::time::Instant) -> bool {
+        if let Some((at, last_request)) = self.last.get(session_id) {
+            if last_request == request_id
+                || now.saturating_duration_since(*at) < BROWSER_TAKEOVER_THROTTLE
+            {
+                return false;
+            }
+        }
+        // Bounded: forget entries past the window before adding.
+        if self.last.len() >= 1_024 {
+            self.last
+                .retain(|_, (at, _)| now.saturating_duration_since(*at) < BROWSER_TAKEOVER_THROTTLE);
+        }
+        self.last
+            .insert(session_id.to_owned(), (now, request_id.to_owned()));
+        true
+    }
+}
+
+fn takeover_notify_gate() -> &'static std::sync::Mutex<TakeoverNotifyGate> {
+    static GATE: std::sync::OnceLock<std::sync::Mutex<TakeoverNotifyGate>> =
+        std::sync::OnceLock::new();
+    GATE.get_or_init(Default::default)
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 /// Human-readable name for an approval dialog: the Session's label when its
 /// manifest is readable, else the short id. The raw ids stay in the body.
@@ -318,15 +361,29 @@ fn handle_mcp(
                 );
                 return;
             };
-            let reason: String = field("reason")
-                .unwrap_or_else(|| "The agent needs a person in its browser.".into())
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(BROWSER_TAKEOVER_REASON_MAX)
-                .collect();
+            // The body is only a nudge. The reason shown to a person comes
+            // from the Session's own request file (sanitized on read), the
+            // request must be fresh, and each Session notifies at most once
+            // per request and once per throttle window.
+            let Some(request) = unpeel_core::browser_live::open_takeover_request(&session_id)
+            else {
+                respond(stream, "200 OK", r#"{"ok":true,"notified":false}"#);
+                return;
+            };
+            let fresh = unix_ms().saturating_sub(request.requested_at_ms)
+                <= BROWSER_TAKEOVER_FRESH.as_millis() as u64;
+            let admitted = fresh
+                && takeover_notify_gate()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .admit(&session_id, &request.request_id, std::time::Instant::now());
+            if !admitted {
+                respond(stream, "200 OK", r#"{"ok":true,"notified":false}"#);
+                return;
+            }
             let _ = events.send(HookEventMessage::browser_takeover_request(
                 &session_id,
-                &reason,
+                &request.reason,
             ));
             respond(stream, "200 OK", r#"{"ok":true}"#);
         }
@@ -617,6 +674,21 @@ mod tests {
             0o600
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn takeover_notifications_dedupe_by_request_and_throttle_per_session() {
+        let mut gate = TakeoverNotifyGate::default();
+        let t0 = std::time::Instant::now();
+        assert!(gate.admit("s1", "r1", t0));
+        // The same request never notifies twice, even after the window.
+        assert!(!gate.admit("s1", "r1", t0 + Duration::from_secs(1)));
+        assert!(!gate.admit("s1", "r1", t0 + Duration::from_secs(120)));
+        // A new request inside the window is throttled; after it, admitted.
+        assert!(!gate.admit("s1", "r2", t0 + Duration::from_secs(29)));
+        assert!(gate.admit("s1", "r2", t0 + Duration::from_secs(31)));
+        // Sessions are throttled independently.
+        assert!(gate.admit("s2", "r9", t0 + Duration::from_secs(1)));
     }
 
     #[test]

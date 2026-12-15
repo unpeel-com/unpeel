@@ -277,13 +277,32 @@ Host kinds and every transport carry it).
 - `GET /mobile/browser-live/frame` long-polls the newest JPEG frame after
   `after_seq` (latest-frame semantics are the backpressure). `GET
   /mobile/browser-live/state` reports availability and any lease.
+- Both replies carry `url` (string, or null while unknown): the active tab's
+  top-level URL, so a person can see which site they are typing into. It
+  comes only from the engine stream's own `url` (main-frame navigation) and
+  `tabs` (active tab) messages, never from page content or agent-written
+  files; userinfo (`user:pass@`) and control/format characters are removed
+  and it is capped at 2048 characters.
+- Every engine frame is validated when it arrives (JPEG magic, a parseable
+  header, at most 8192 px per edge and 16 MP) and dropped otherwise, so no
+  viewer is ever served raw engine bytes; relay compaction decodes with a
+  64 MiB buffer cap and is computed once per frame.
+- Engine writes have a 2 s timeout, `close` shuts the socket down through a
+  separate handle (never waiting on the writer), the global viewer map is
+  never held across a connect or a close, and one input request translates
+  to at most 4096 engine messages.
+- Over Link, at most one frame long-poll per relay connection and two in
+  total park a dispatch worker; further polls are answered at once
+  (`wait_ms=0`: the newest frame or `unchanged`).
 - `POST /mobile/browser-takeover` / `browser-takeover-end` take and return
   the Session's single control lease (default 10 min, max 30, holder re-take
   renews). `POST /mobile/browser-live/input` accepts typed pointer/key/text
   events only from the lease holder; the Host validates and translates them.
-- While a lease is live (`<session-dir>/browser-takeover.json`), Browser MCP
-  page-acting tools (`browser_open/click/fill/type/press/scroll/close`)
-  refuse with `blocked: human_takeover`; reads still answer.
+- While a lease is live (`<session-dir>/browser-takeover.json`), every
+  Browser MCP page tool except `browser_request_takeover` and
+  `browser_context` refuses with `blocked: human_takeover` — reads included
+  (`snapshot`, `get`, `screenshot`, `console`, `wait`), so the agent cannot
+  read what the person types (a password field's value, a 2FA code).
 - **Streaming is off unless someone watches.** Browser MCP runs `stream
   disable` right after it starts a daemon (and on the project owner daemon,
   whose page nobody views), unless a Controller polled the live view in the
@@ -297,7 +316,14 @@ Host kinds and every transport carry it).
   notification path), and waits until a person takes the lease and returns
   it. The live views show the reason with a Take over button
   (`takeoverRequest` in the frame/state replies). The agent is told to
-  re-snapshot afterwards; it never asks for passwords in chat.
+  re-snapshot afterwards; it never asks for passwords in chat. The worker
+  notifies only for a request file that exists and is under 60 s old, shows
+  the file's reason (not the POST body's), and notifies at most once per
+  request id and once per 30 s per Session. Every reason — from the tool,
+  the route, or a file read — goes through one sanitizer
+  (`browser_live::sanitize_takeover_reason`: line breaks and whitespace runs
+  become one space, control and format characters such as bidi overrides and
+  zero-width characters are dropped, trimmed, capped at 280 characters).
 - Frames are never written anywhere: not artifacts, gallery, logs, or the
   state bus. The engine socket itself is unauthenticated loopback, so this is
   the same cooperative boundary as the rest of Browser MCP; the lease is a

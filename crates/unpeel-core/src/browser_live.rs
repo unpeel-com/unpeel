@@ -11,8 +11,12 @@
 //!   `after_seq`. Latest-frame semantics are the backpressure: a slow
 //!   Controller simply skips intermediate frames, never input.
 //! - `POST /mobile/browser-takeover` / `-end` take and return the Session's
-//!   single control lease. While a lease is live, Browser MCP write tools
-//!   refuse with `blocked: human_takeover` (see `takeover_blocks_agent`).
+//!   single control lease. While a lease is live, every Browser MCP page tool
+//!   (reads included) refuses with `blocked: human_takeover` (see
+//!   `takeover_blocks_agent`).
+//! - Both the frame and state replies carry `url`: the active tab's
+//!   top-level URL from the engine's own navigation messages (never page
+//!   content), userinfo stripped, so a person sees which site they type into.
 //! - `POST /mobile/browser-live/input` forwards a bounded, typed event list,
 //!   only for the lease holder.
 //!
@@ -49,6 +53,11 @@ pub const MAX_LEASE_SECS: u64 = 1_800;
 /// Bounds on one input request.
 pub const MAX_INPUT_EVENTS: usize = 64;
 const MAX_TEXT_CHARS: usize = 2_048;
+/// Bound on engine messages one input request may translate into.
+pub const MAX_INPUT_MESSAGES: usize = 4_096;
+/// Longest a write to the engine socket may block (a hung renderer must not
+/// wedge the Host's Browser Live routes).
+const ENGINE_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Largest engine frame the Host keeps (base64). Direct viewers receive it
 /// as is; relay viewers get a compact copy that fits the Relay's cap.
@@ -226,13 +235,18 @@ fn state(env: &Env, session_id: &str) -> Result<Value, Failure> {
     require_session(env, session_id)?;
     let available = daemon_pid(env, session_id).is_some();
     let lease = live_lease(env, session_id);
-    let viewport = hub_viewer(session_id).map(|viewer| viewer.viewport());
+    let viewer = hub_viewer(session_id);
+    let viewport = viewer.as_ref().map(|viewer| viewer.viewport());
+    let url = viewer.as_ref().and_then(|viewer| viewer.url());
     Ok(json!({
         "sessionID": session_id,
         "available": available,
         "takeover": lease.as_ref().map(Lease::public_json),
         "takeoverRequest": read_request(&env.session_dir(session_id)),
         "viewport": viewport.map(|(w, h)| json!({ "width": w, "height": h })),
+        // The active tab's top-level URL as the engine reports it (never
+        // page content); null until the engine has said.
+        "url": url,
     }))
 }
 
@@ -267,32 +281,18 @@ fn frame(
             return Err(fail_code(410, "browser_closed", reason));
         }
     }
+    let url = shared.url.clone();
     match shared.latest.as_ref() {
         Some(frame) if frame.seq > after_seq => {
             let (seq, width, height) = (frame.seq, frame.width, frame.height);
-            let mut jpeg = frame.jpeg_base64.clone();
-            let mut compacted = false;
-            if compact {
-                let cached = shared
-                    .compact
-                    .as_ref()
-                    .filter(|(cached_seq, _)| *cached_seq == seq)
-                    .map(|(_, data)| data.clone());
-                drop(shared);
-                let data = cached.or_else(|| {
-                    // Encode outside the lock so the pump keeps receiving.
-                    let data = compact::compact_base64(&jpeg)?;
-                    let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
-                    if shared.latest.as_ref().is_some_and(|f| f.seq == seq) {
-                        shared.compact = Some((seq, data.clone()));
-                    }
-                    Some(data)
-                });
-                if let Some(data) = data {
-                    jpeg = data;
-                    compacted = true;
-                }
-            }
+            // Every stored frame was validated on arrival (JPEG magic and
+            // bounded header dimensions), so this is never raw engine bytes.
+            let original = frame.jpeg_base64.clone();
+            drop(shared);
+            let (jpeg, compacted) = match compact.then(|| compact_for(&viewer, seq, &original)) {
+                Some(Some(data)) => (data, true),
+                _ => (original, false),
+            };
             Ok(json!({
                 "sessionID": session_id,
                 "seq": seq,
@@ -304,6 +304,7 @@ fn frame(
                 "compact": compacted,
                 "takeover": takeover,
                 "takeoverRequest": request,
+                "url": url,
             }))
         }
         latest => Ok(json!({
@@ -312,8 +313,56 @@ fn frame(
             "unchanged": true,
             "takeover": takeover,
             "takeoverRequest": request,
+            "url": url,
         })),
     }
+}
+
+/// The compact copy of frame `seq`, computed once and shared by every
+/// compact viewer: a second viewer arriving while it is being encoded waits
+/// (bounded) for that result instead of decoding the same frame again.
+fn compact_for(viewer: &Viewer, seq: u64, original: &str) -> Option<String> {
+    let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+    let wait_until = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some((cached_seq, data)) = &shared.compact {
+            if *cached_seq == seq {
+                return Some(data.clone());
+            }
+        }
+        if shared.compact_failed == Some(seq) {
+            return None;
+        }
+        if shared.compacting != Some(seq) {
+            break;
+        }
+        let now = Instant::now();
+        if now >= wait_until {
+            return None;
+        }
+        shared = viewer
+            .changed
+            .wait_timeout(shared, wait_until - now)
+            .unwrap_or_else(|p| p.into_inner())
+            .0;
+    }
+    shared.compacting = Some(seq);
+    drop(shared);
+    // Encode outside the lock so the pump keeps receiving.
+    let data = compact::compact_base64(original);
+    let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
+    if shared.compacting == Some(seq) {
+        shared.compacting = None;
+    }
+    if shared.latest.as_ref().is_some_and(|f| f.seq == seq) {
+        match &data {
+            Some(data) => shared.compact = Some((seq, data.clone())),
+            None => shared.compact_failed = Some(seq),
+        }
+    }
+    drop(shared);
+    viewer.changed.notify_all();
+    data
 }
 
 fn begin_takeover(
@@ -396,16 +445,15 @@ fn input(
     if events.len() > MAX_INPUT_EVENTS {
         return Err(fail(400, "too many events"));
     }
-    let mut messages = Vec::new();
-    for event in events {
-        messages.extend(translate_event(event).map_err(|message| fail(400, message))?);
-    }
+    let messages = translate_events(events).map_err(|message| fail(400, message))?;
     let viewer = ensure_viewer(env, session_id)?;
     viewer.touch();
-    for message in &messages {
-        viewer
-            .send(message)
-            .map_err(|_| fail_code(410, "browser_closed", "the browser connection closed"))?;
+    if viewer.send_all(&messages).is_err() {
+        // A failed or timed-out write may have left a partial WebSocket
+        // frame on the socket: retire this connection.
+        viewer.close("the browser connection failed");
+        drop_viewer(session_id, &viewer);
+        return Err(fail_code(410, "browser_closed", "the browser connection closed"));
     }
     Ok(json!({ "accepted": events.len() }))
 }
@@ -434,6 +482,19 @@ fn bounded_str<'a>(event: &'a Value, key: &str, max: usize) -> Result<&'a str, S
         return Err(format!("{key} is too long"));
     }
     Ok(value)
+}
+
+/// Translate one input request, bounded to `MAX_INPUT_MESSAGES` engine
+/// messages in total (text expands to two messages per character).
+pub(crate) fn translate_events(events: &[Value]) -> Result<Vec<Value>, String> {
+    let mut messages = Vec::new();
+    for event in events {
+        messages.extend(translate_event(event)?);
+        if messages.len() > MAX_INPUT_MESSAGES {
+            return Err("too much input in one request".into());
+        }
+    }
+    Ok(messages)
 }
 
 pub(crate) fn translate_event(event: &Value) -> Result<Vec<Value>, String> {
@@ -637,20 +698,172 @@ fn write_lease(env: &Env, session_id: &str, lease: &Lease) -> io::Result<()> {
     std::fs::rename(&tmp, &path)
 }
 
-/// The open takeover request, if fresh: `{requestID, reason,
-/// requestedAtUnixMs}`. A stale file (its writer died) reads as none.
-fn read_request(session_dir: &Path) -> Option<Value> {
+/// Longest takeover reason shown to a person, in characters.
+pub const TAKEOVER_REASON_MAX_CHARS: usize = 280;
+/// Shown when an agent's reason sanitizes to nothing.
+pub const DEFAULT_TAKEOVER_REASON: &str = "The agent needs a person in its browser.";
+
+/// Unicode general category Cf (format) characters: invisible controls such
+/// as bidi overrides/isolates and zero-width joiners that can make a reason
+/// render differently from what it says.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
+/// The one sanitizer for an agent-written takeover reason, applied wherever
+/// a reason enters or leaves the Host (MCP tool, hook route, request file
+/// read): line and paragraph breaks and other whitespace become spaces,
+/// control (Cc) and format (Cf, including bidi overrides/isolates and
+/// zero-width characters) are dropped, runs of whitespace collapse, and the
+/// result is trimmed and capped at `TAKEOVER_REASON_MAX_CHARS`.
+pub fn sanitize_takeover_reason(raw: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0;
+    let mut pending_space = false;
+    for c in raw.chars() {
+        if c.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if c.is_control() || is_format_char(c) {
+            continue;
+        }
+        if pending_space {
+            if count + 1 >= TAKEOVER_REASON_MAX_CHARS {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= TAKEOVER_REASON_MAX_CHARS {
+            break;
+        }
+        out.push(c);
+        count += 1;
+    }
+    out
+}
+
+/// Longest page URL reported to Controllers, in characters.
+const MAX_PAGE_URL_CHARS: usize = 2_048;
+
+/// A page URL as the engine reported it, made safe to show: userinfo
+/// (`user:pass@`) is removed, control/format characters are dropped, and the
+/// result is capped. `None` for an empty URL.
+pub(crate) fn sanitize_page_url(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !is_format_char(*c))
+        .collect();
+    let without_userinfo = match cleaned.find("://") {
+        Some(scheme_end)
+            if cleaned[..scheme_end]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+                && scheme_end > 0 =>
+        {
+            let authority_start = scheme_end + 3;
+            let rest = &cleaned[authority_start..];
+            let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            match rest[..authority_end].rfind('@') {
+                Some(at) => format!(
+                    "{}{}",
+                    &cleaned[..authority_start],
+                    &rest[at + 1..]
+                ),
+                None => cleaned,
+            }
+        }
+        _ => cleaned,
+    };
+    let capped: String = without_userinfo.chars().take(MAX_PAGE_URL_CHARS).collect();
+    (!capped.is_empty()).then_some(capped)
+}
+
+/// An agent's open takeover request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TakeoverRequest {
+    pub request_id: String,
+    /// Already sanitized (`sanitize_takeover_reason`).
+    pub reason: String,
+    pub requested_at_ms: u64,
+}
+
+fn valid_request_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The open takeover request, if fresh. A stale file (its writer died) or a
+/// malformed one reads as none; the reason is re-sanitized on every read
+/// because an agent can write the file directly.
+fn read_request_record(session_dir: &Path) -> Option<TakeoverRequest> {
     let raw = std::fs::read(session_dir.join(REQUEST_FILE)).ok()?;
+    if raw.len() > 64 * 1024 {
+        return None;
+    }
     let value: Value = serde_json::from_slice(&raw).ok()?;
     let at = value.get("requestedAtUnixMs")?.as_u64()?;
     if unix_ms().saturating_sub(at) > REQUEST_MAX_AGE_MS {
         return None;
     }
-    Some(json!({
-        "requestID": value.get("requestID")?.as_str()?,
-        "reason": value.get("reason")?.as_str()?,
-        "requestedAtUnixMs": at,
-    }))
+    let request_id = value.get("requestID")?.as_str()?;
+    if !valid_request_id(request_id) {
+        return None;
+    }
+    let mut reason = sanitize_takeover_reason(value.get("reason")?.as_str()?);
+    if reason.is_empty() {
+        reason = DEFAULT_TAKEOVER_REASON.to_owned();
+    }
+    Some(TakeoverRequest {
+        request_id: request_id.to_owned(),
+        reason,
+        requested_at_ms: at,
+    })
+}
+
+/// The wire form: `{requestID, reason, requestedAtUnixMs}`.
+fn read_request(session_dir: &Path) -> Option<Value> {
+    read_request_record(session_dir).map(|request| {
+        json!({
+            "requestID": request.request_id,
+            "reason": request.reason,
+            "requestedAtUnixMs": request.requested_at_ms,
+        })
+    })
+}
+
+/// The Session's open, fresh takeover request (sanitized), if any. The
+/// worker's notification route reads this instead of trusting a POST body.
+pub fn open_takeover_request(session_id: &str) -> Option<TakeoverRequest> {
+    if !valid_session_id(session_id) {
+        return None;
+    }
+    read_request_record(&crate::session_host::session_dir(session_id))
 }
 
 /// Record an agent's request for a person to take over its browser.
@@ -661,6 +874,10 @@ pub fn write_takeover_request(session_id: &str, reason: &str) -> io::Result<Stri
     }
     let dir = crate::session_host::session_dir(session_id);
     let request_id = uuid::Uuid::new_v4().to_string();
+    let mut reason = sanitize_takeover_reason(reason);
+    if reason.is_empty() {
+        reason = DEFAULT_TAKEOVER_REASON.to_owned();
+    }
     let body = json!({
         "requestID": request_id,
         "reason": reason,
@@ -756,10 +973,7 @@ pub fn takeover_request_reason(session_id: &str) -> Option<String> {
     if !valid_session_id(session_id) {
         return None;
     }
-    read_request(&crate::session_host::session_dir(session_id))?
-        .get("reason")?
-        .as_str()
-        .map(str::to_owned)
+    open_takeover_request(session_id).map(|request| request.reason)
 }
 
 /// Marker Browser MCP reads so it leaves the stream on while someone is
@@ -852,7 +1066,14 @@ struct Shared {
     /// The latest frame compacted for relay viewers: (seq, base64 JPEG).
     /// Computed on first request and shared by every compact viewer.
     compact: Option<(u64, String)>,
+    /// The seq whose compact copy a viewer is encoding right now.
+    compacting: Option<u64>,
+    /// The seq whose compaction failed (served as the validated original).
+    compact_failed: Option<u64>,
     viewport: Option<(u64, u64)>,
+    /// The active tab's top-level URL, from the engine's own `url`/`tabs`
+    /// messages (CDP navigation state), sanitized.
+    url: Option<String>,
     closed: Option<String>,
 }
 
@@ -861,10 +1082,25 @@ struct Viewer {
     shared: Mutex<Shared>,
     changed: Condvar,
     writer: Mutex<TcpStream>,
+    /// A handle on the same socket, outside the writer lock, so `close` can
+    /// shut it down (and unblock a stuck writer) without waiting on it.
+    shutdown: TcpStream,
     last_used: Mutex<Instant>,
 }
 
 impl Viewer {
+    fn new(port: u16, stream: TcpStream) -> io::Result<Self> {
+        let shutdown = stream.try_clone()?;
+        Ok(Self {
+            port,
+            shared: Mutex::new(Shared::default()),
+            changed: Condvar::new(),
+            writer: Mutex::new(stream),
+            shutdown,
+            last_used: Mutex::new(Instant::now()),
+        })
+    }
+
     fn touch(&self) {
         *self.last_used.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
     }
@@ -884,6 +1120,14 @@ impl Viewer {
             .unwrap_or((0, 0))
     }
 
+    fn url(&self) -> Option<String> {
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .url
+            .clone()
+    }
+
     fn closed_reason(&self) -> Option<String> {
         self.shared
             .lock()
@@ -900,11 +1144,19 @@ impl Viewer {
             .is_some()
     }
 
-    fn send(&self, message: &Value) -> io::Result<()> {
+    /// Writes every message as one buffered write under one lock hold. The
+    /// socket's write timeout bounds how long a hung engine can hold it.
+    fn send_all(&self, messages: &[Value]) -> io::Result<()> {
+        let mut buffer = Vec::new();
+        for message in messages {
+            write_client_frame(&mut buffer, 0x1, message.to_string().as_bytes())?;
+        }
         let mut writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
-        write_client_frame(&mut *writer, 0x1, message.to_string().as_bytes())
+        writer.write_all(&buffer)
     }
 
+    /// Never takes the writer lock: shutting the socket down through the
+    /// separate handle also fails any write blocked on it.
     fn close(&self, reason: &str) {
         {
             let mut shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
@@ -913,8 +1165,7 @@ impl Viewer {
             }
         }
         self.changed.notify_all();
-        let writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = writer.shutdown(Shutdown::Both);
+        let _ = self.shutdown.shutdown(Shutdown::Both);
     }
 }
 
@@ -938,6 +1189,25 @@ fn drop_viewer(session_id: &str, viewer: &Arc<Viewer>) {
     }
 }
 
+/// The Session's usable viewer, if one is registered. A stale one (closed,
+/// or on an old port) is unregistered and closed — outside the hub lock.
+fn current_viewer(session_id: &str, port: u16) -> Option<Arc<Viewer>> {
+    let stale = {
+        let mut hub = hub().lock().unwrap_or_else(|p| p.into_inner());
+        match hub.get(session_id) {
+            Some(existing) if existing.port == port && !existing.is_closed() => {
+                return Some(Arc::clone(existing));
+            }
+            Some(_) => hub.remove(session_id),
+            None => None,
+        }
+    };
+    if let Some(stale) = stale {
+        stale.close("replaced");
+    }
+    None
+}
+
 fn ensure_viewer(env: &Env, session_id: &str) -> Result<Arc<Viewer>, Failure> {
     let port = match engine_stream_port(env, session_id) {
         Some(port) => port,
@@ -959,13 +1229,10 @@ fn ensure_viewer(env: &Env, session_id: &str) -> Result<Arc<Viewer>, Failure> {
         }
         None => return Err(fail_code(409, "no_browser", "this Session has no live browser")),
     };
-    let mut hub = hub().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(existing) = hub.get(session_id) {
-        if existing.port == port && !existing.is_closed() {
-            return Ok(Arc::clone(existing));
-        }
-        existing.close("replaced");
+    if let Some(existing) = current_viewer(session_id, port) {
+        return Ok(existing);
     }
+    // Connect without holding the hub lock (it is global across Sessions).
     // A stream switched on a moment ago can publish its port just before
     // it accepts connections; retry briefly.
     let mut attempt = 0;
@@ -988,15 +1255,25 @@ fn ensure_viewer(env: &Env, session_id: &str) -> Result<Arc<Viewer>, Failure> {
     let reader = stream
         .try_clone()
         .map_err(|_| fail(500, "browser stream setup failed"))?;
-    let viewer = Arc::new(Viewer {
-        port,
-        shared: Mutex::new(Shared::default()),
-        changed: Condvar::new(),
-        writer: Mutex::new(stream),
-        last_used: Mutex::new(Instant::now()),
-    });
-    hub.insert(session_id.to_owned(), Arc::clone(&viewer));
-    drop(hub);
+    let viewer = Arc::new(
+        Viewer::new(port, stream).map_err(|_| fail(500, "browser stream setup failed"))?,
+    );
+    {
+        let mut hub = hub().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = hub.get(session_id) {
+            if existing.port == port && !existing.is_closed() {
+                // Another request connected first: use its viewer.
+                let existing = Arc::clone(existing);
+                drop(hub);
+                let _ = viewer.shutdown.shutdown(Shutdown::Both);
+                return Ok(existing);
+            }
+        }
+        if let Some(stale) = hub.insert(session_id.to_owned(), Arc::clone(&viewer)) {
+            drop(hub);
+            stale.close("replaced");
+        }
+    }
 
     let pump_viewer = Arc::clone(&viewer);
     let pump_session = session_id.to_owned();
@@ -1076,13 +1353,15 @@ fn apply_engine_message(viewer: &Viewer, value: &Value, seq: &mut u64) {
                 return;
             };
             // Oversized frames are skipped (the next smaller one still
-            // arrives); anything that is not plain base64 is ignored.
-            if data.is_empty()
-                || data.len() > MAX_FRAME_JPEG_BASE64
-                || !data
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-            {
+            // arrives); anything that is not a well-formed, bounded JPEG is
+            // dropped here, so no viewer is ever served unvalidated bytes.
+            if data.is_empty() || data.len() > MAX_FRAME_JPEG_BASE64 {
+                return;
+            }
+            let Ok(jpeg) = base64::engine::general_purpose::STANDARD.decode(data) else {
+                return;
+            };
+            if compact::validate_jpeg(&jpeg).is_none() {
                 return;
             }
             let metadata = value.get("metadata");
@@ -1090,7 +1369,8 @@ fn apply_engine_message(viewer: &Viewer, value: &Value, seq: &mut u64) {
                 metadata
                     .and_then(|m| m.get(key))
                     .and_then(Value::as_f64)
-                    .map(|v| v.max(0.0) as u64)
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.clamp(0.0, 16_384.0) as u64)
                     .unwrap_or(0)
             };
             *seq += 1;
@@ -1114,11 +1394,38 @@ fn apply_engine_message(viewer: &Viewer, value: &Value, seq: &mut u64) {
             let h = value.get("viewportHeight").and_then(Value::as_u64);
             if let (Some(w), Some(h)) = (w, h) {
                 let mut shared = viewer.shared.lock().unwrap_or_else(|p| p.into_inner());
-                shared.viewport = Some((w, h));
+                shared.viewport = Some((w.min(16_384), h.min(16_384)));
             }
+        }
+        // The engine reports main-frame navigations (`url`) and, on connect
+        // and after each command, its tab list (`tabs`, with the active
+        // tab's URL). Both come from the browser's own navigation state;
+        // nothing on the page or in files the agent writes feeds them.
+        Some("url") => {
+            if let Some(url) = value.get("url").and_then(Value::as_str) {
+                set_page_url(viewer, sanitize_page_url(url));
+            }
+        }
+        Some("tabs") => {
+            let Some(tabs) = value.get("tabs").and_then(Value::as_array) else {
+                return;
+            };
+            let active = tabs
+                .iter()
+                .find(|tab| tab.get("active").and_then(Value::as_bool) == Some(true))
+                .or_else(|| (tabs.len() == 1).then(|| &tabs[0]));
+            let url = active
+                .and_then(|tab| tab.get("url"))
+                .and_then(Value::as_str)
+                .and_then(sanitize_page_url);
+            set_page_url(viewer, url);
         }
         _ => {}
     }
+}
+
+fn set_page_url(viewer: &Viewer, url: Option<String>) {
+    viewer.shared.lock().unwrap_or_else(|p| p.into_inner()).url = url;
 }
 
 // ---------------------------------------------------------------------------
@@ -1130,6 +1437,7 @@ fn connect_engine(port: u16) -> io::Result<TcpStream> {
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(ENGINE_WRITE_TIMEOUT))?;
     let mut nonce = [0u8; 16];
     nonce.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..16]);
     let key = base64::engine::general_purpose::STANDARD.encode(nonce);

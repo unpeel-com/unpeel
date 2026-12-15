@@ -18,7 +18,8 @@ pub(super) const QUALITY: u8 = 55;
 pub(super) const MAX_BASE64_BYTES: usize = 300 * 1024;
 
 /// Compact a base64 JPEG. `None` if it cannot be decoded or encoded; the
-/// caller then falls back to the original frame.
+/// caller then falls back to the original frame, which was validated
+/// (`validate_jpeg`) when it arrived.
 pub(super) fn compact_base64(jpeg_base64: &str) -> Option<String> {
     let engine = base64::engine::general_purpose::STANDARD;
     let jpeg = engine.decode(jpeg_base64).ok()?;
@@ -37,14 +38,47 @@ pub(super) fn compact_base64(jpeg_base64: &str) -> Option<String> {
     }
 }
 
-fn decode_rgb(jpeg: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
-    let mut decoder = jpeg_decoder::Decoder::new(jpeg);
-    let pixels = decoder.decode().ok()?;
-    let info = decoder.info()?;
-    let (width, height) = (usize::from(info.width), usize::from(info.height));
-    if width == 0 || height == 0 {
+/// Largest frame edge the Host accepts, in pixels.
+pub(super) const MAX_EDGE: usize = 8_192;
+/// Largest frame area the Host accepts, in pixels.
+pub(super) const MAX_PIXELS: usize = 16_000_000;
+/// Ceiling on the decoder's output buffer (RGB of `MAX_PIXELS` is ~48 MB).
+const MAX_DECODE_BUFFER: usize = 64 * 1024 * 1024;
+
+fn dimensions_ok(width: usize, height: usize) -> bool {
+    width > 0
+        && height > 0
+        && width <= MAX_EDGE
+        && height <= MAX_EDGE
+        && width.saturating_mul(height) <= MAX_PIXELS
+}
+
+/// Header-only check of an engine frame before any viewer sees it: JPEG
+/// magic, a parseable header, and bounded dimensions. Never decodes pixels.
+/// Returns the image's (width, height).
+pub(super) fn validate_jpeg(jpeg: &[u8]) -> Option<(usize, usize)> {
+    if jpeg.len() < 4 || jpeg[..3] != [0xFF, 0xD8, 0xFF] {
         return None;
     }
+    let mut decoder = jpeg_decoder::Decoder::new(jpeg);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    let (width, height) = (usize::from(info.width), usize::from(info.height));
+    dimensions_ok(width, height).then_some((width, height))
+}
+
+fn decode_rgb(jpeg: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
+    // Read the header first: a small file may declare an enormous image,
+    // and decoding that would abort the whole worker on allocation.
+    let (width, height) = validate_jpeg(jpeg)?;
+    let mut decoder = jpeg_decoder::Decoder::new(jpeg);
+    decoder.set_max_decoding_buffer_size(MAX_DECODE_BUFFER);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    if (usize::from(info.width), usize::from(info.height)) != (width, height) {
+        return None;
+    }
+    let pixels = decoder.decode().ok()?;
     let rgb = match info.pixel_format {
         jpeg_decoder::PixelFormat::RGB24 => pixels,
         jpeg_decoder::PixelFormat::L8 => pixels.iter().flat_map(|&v| [v, v, v]).collect(),
@@ -134,6 +168,58 @@ mod tests {
         let jpeg = base64::engine::general_purpose::STANDARD.decode(&compact).unwrap();
         let (_, w, h) = decode_rgb(&jpeg).expect("decodes");
         assert_eq!((w, h), (400, 300));
+    }
+
+    /// A minimal baseline JPEG header (SOI, DQT, SOF0, DHT, SOS) that
+    /// declares `width`x`height` but carries almost no scan data.
+    fn header_only_jpeg(width: u16, height: u16) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xD8];
+        // DQT: one 8-bit table, all ones.
+        out.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
+        out.extend_from_slice(&[1u8; 64]);
+        // SOF0: 8-bit, one component.
+        out.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]);
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(&width.to_be_bytes());
+        out.extend_from_slice(&[0x01, 0x01, 0x11, 0x00]);
+        // DHT: DC table 0 with one 1-bit code.
+        out.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01]);
+        out.extend_from_slice(&[0u8; 15]);
+        out.push(0x00);
+        // DHT: AC table 0 with one 1-bit code (EOB).
+        out.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x10, 0x01]);
+        out.extend_from_slice(&[0u8; 15]);
+        out.push(0x00);
+        // SOS, then a little scan data and EOI.
+        out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+        out.extend_from_slice(&[0x00; 16]);
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        out
+    }
+
+    #[test]
+    fn a_decode_bomb_is_rejected_from_its_header() {
+        let bomb = header_only_jpeg(65_535, 65_535);
+        assert!(bomb.len() < 1024);
+        assert_eq!(validate_jpeg(&bomb), None);
+        assert!(decode_rgb(&bomb).is_none());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bomb);
+        assert!(compact_base64(&encoded).is_none());
+        // One edge over the cap, or the area over the cap, is refused too.
+        assert_eq!(validate_jpeg(&header_only_jpeg(8_193, 16)), None);
+        assert_eq!(validate_jpeg(&header_only_jpeg(8_000, 2_100)), None);
+        assert_eq!(validate_jpeg(&header_only_jpeg(4_000, 4_000)), Some((4_000, 4_000)));
+    }
+
+    #[test]
+    fn validation_requires_jpeg_magic() {
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(sample_jpeg(64, 48))
+            .unwrap();
+        assert_eq!(validate_jpeg(&jpeg), Some((64, 48)));
+        assert_eq!(validate_jpeg(b"\x89PNG\r\n\x1a\n...."), None);
+        assert_eq!(validate_jpeg(&[0xFF, 0xD8]), None);
+        assert_eq!(validate_jpeg(&jpeg[..20]), None);
     }
 
     #[test]
