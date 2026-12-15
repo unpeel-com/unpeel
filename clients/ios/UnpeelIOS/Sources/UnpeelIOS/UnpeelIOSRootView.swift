@@ -1891,8 +1891,8 @@ private struct SidebarDisconnectedView: View {
     var body: some View {
         VStack(spacing: 10) {
             // Friendlier company than a wifi-slash glyph — the user stares at
-            // this while reconnection retries run (see PixelMascotView).
-            PixelMascotView(size: 48)
+            // this while reconnection retries run (see ScoutIconView).
+            ScoutIconView(size: 48)
                 .padding(.bottom, 2)
             Text("Connection lost")
                 .font(.system(size: 14, weight: .semibold))

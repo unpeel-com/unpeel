@@ -1207,7 +1207,7 @@ struct TerminalScrollToBottomButton: View {
 struct EmptyStateView: View {
     var body: some View {
         VStack(spacing: 16) {
-            PixelMascotView(size: 56)
+            ScoutIconView(size: 56)
             VStack(spacing: 8) {
                 Text("No session selected")
                     .font(.system(size: 14))
@@ -1224,46 +1224,25 @@ struct EmptyStateView: View {
     }
 }
 
-/// The Unpeel pixel mascot — the same 13×13 frames the iOS app bundles
-/// (`MascotFrame0…3`, extracted losslessly from
-/// `unpeel-mascot/mascot-animated.webp`), reused as the empty-state face.
-/// Unlike the phone's idle loop, the desktop plays the animation ONCE on
-/// appear (one pass through the 4 frames at the webp's 200ms cadence) and
-/// then holds the resting frame — a greeting, not a distraction. Reduce
-/// Motion (or a missing resource) skips straight to the static resting
-/// frame; if no frame loads at all, the brand logo takes over. Decorative
-/// only, so it is hidden from accessibility. `interpolation(.none)` keeps
-/// the pixels crisp at any rendered size.
-struct PixelMascotView: View {
-    /// Rendered width in points (the frames are square).
+/// The Scout app-icon tile (the Dock icon's dark artwork, rounded like an
+/// app icon) as the empty-state face. Decorative, so hidden from
+/// accessibility; if the resource is missing, the Scout silhouette draws.
+struct ScoutIconView: View {
+    /// Rendered width in points (the tile is square).
     var size: CGFloat = 56
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var frameIndex = 0
-
-    /// The webp's frame cadence: 4 frames × 200ms.
-    private static let frameDuration: TimeInterval = 0.2
-
-    /// The bundled animation frames, in playback order — or nil if the
-    /// package resources are missing any of them (then AppBrandLogo draws).
-    private static let frames: [NSImage]? = {
-        let frames = (0..<4).compactMap { index -> NSImage? in
-            guard let url = ModuleResources.url(
-                forResource: "MascotFrame\(index)", withExtension: "png"
-            ) else { return nil }
-            return NSImage(contentsOf: url)
-        }
-        return frames.count == 4 ? frames : nil
-    }()
+    private static let tile: NSImage? = ModuleResources
+        .url(forResource: "ScoutTile", withExtension: "png")
+        .flatMap(NSImage.init(contentsOf:))
 
     var body: some View {
         Group {
-            if let frames = Self.frames {
-                Image(nsImage: frames[min(frameIndex, frames.count - 1)])
-                    .interpolation(.none)
+            if let tile = Self.tile {
+                Image(nsImage: tile)
                     .resizable()
+                    .interpolation(.high)
                     .scaledToFit()
-                    .task { await playLoop(frameCount: frames.count) }
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
             } else {
                 AppBrandLogo()
                     .foregroundStyle(Theme.mutedForeground)
@@ -1271,18 +1250,6 @@ struct PixelMascotView: View {
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-    }
-
-    /// Loop the frames at the webp's cadence (like the phone). Cancels
-    /// cleanly with the view via `.task`; static under Reduce Motion.
-    private func playLoop(frameCount: Int) async {
-        guard !reduceMotion else { return }
-        let step = UInt64(Self.frameDuration * 1_000_000_000)
-        while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: step)
-            guard !Task.isCancelled else { return }
-            frameIndex = (frameIndex + 1) % frameCount
-        }
     }
 }
 

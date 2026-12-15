@@ -147,7 +147,7 @@ struct AppLockOverlayView: View {
         ZStack {
             TerminalChrome.background.ignoresSafeArea()
             VStack(spacing: 18) {
-                UnpeelBrandLogo(size: 68)
+                ScoutIconView(size: 68)
                 Text("Unpeel is locked")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)

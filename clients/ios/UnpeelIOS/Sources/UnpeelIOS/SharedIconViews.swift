@@ -52,43 +52,6 @@ struct SharedToolIconView: View {
     }
 }
 
-/// The Unpeel brand mark (two stacked panels with lit gradient rims), rendered
-/// from the canonical logo SVG via the same rasterizer the chrome icons use.
-/// White artwork — meant for the app's dark chrome.
-struct UnpeelBrandLogo: View {
-    var size: CGFloat = 64
-
-    #if os(iOS)
-    @Environment(\.displayScale) private var displayScale
-    #endif
-
-    var body: some View {
-        #if os(iOS)
-        if let image = SVGIconRasterizer.image(svg: Self.svg, pointSize: size, scale: displayScale) {
-            Image(uiImage: image)
-                .frame(width: size, height: size)
-                .allowsHitTesting(false)
-        } else {
-            fallback
-        }
-        #else
-        fallback
-        #endif
-    }
-
-    private var fallback: some View {
-        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-            .fill(.white.opacity(0.9))
-            .frame(width: size, height: size)
-    }
-
-    // Generated from apps/website/app/components/Logo.tsx (scripts/logo-source.svg);
-    // gradient ids made static and attributes normalized to standard SVG.
-    private static let svg = ##"""
-    <svg viewBox="0 0 446 446" fill="none"><path d="M1.62461e-05 37.1667C1.80406e-05 16.6401 16.6401 -1.19583e-06 37.1667 0L408.833 3.24921e-05C429.36 3.42866e-05 446 16.6401 446 37.1667L446 223L345.65 223V118.933C345.65 108.67 337.33 100.35 327.067 100.35L118.933 100.35C108.67 100.35 100.35 108.67 100.35 118.933L100.35 223H0L1.62461e-05 37.1667Z" fill="#D9D9D9" fill-opacity="0.2"/><path d="M37.1667 1.85833L37.1667 0L408.833 3.24921e-05V1.85837L37.1667 1.85833ZM347.508 118.933V221.142L444.142 221.142L444.142 37.1667C444.142 17.6665 428.334 1.85837 408.833 1.85837V3.24921e-05C429.36 3.42866e-05 446 16.6401 446 37.1667L446 223L345.65 223V118.933C345.65 108.67 337.33 100.35 327.067 100.35L118.933 100.35C108.67 100.35 100.35 108.67 100.35 118.933L100.35 223H0L1.62461e-05 37.1667C1.80406e-05 16.6401 16.6401 -1.19583e-06 37.1667 0L37.1667 1.85833C17.6664 1.85833 1.85835 17.6664 1.85835 37.1667L1.85833 221.142H98.4917V118.933C98.4917 107.644 107.644 98.4917 118.933 98.4917L327.067 98.4917C338.356 98.4917 347.508 107.644 347.508 118.933Z" fill="url(#logoBack)"/><path d="M408.833 446C429.36 446 446 429.36 446 408.833V223C446 212.737 437.68 204.417 427.417 204.417H364.233C353.97 204.417 345.65 212.737 345.65 223V327.067C345.65 337.33 337.33 345.65 327.067 345.65H118.933C108.67 345.65 100.35 337.33 100.35 327.067V223C100.35 212.737 92.03 204.417 81.7667 204.417H18.5833C8.32004 204.417 0 212.737 0 223V408.833C0 429.36 16.6401 446 37.1667 446H408.833Z" fill="white"/><path d="M408.833 444.142V446H37.1667V444.142H408.833ZM444.142 408.833V223C444.142 213.763 436.654 206.275 427.417 206.275H364.233C354.996 206.275 347.508 213.763 347.508 223V327.067C347.508 338.356 338.356 347.508 327.067 347.508H118.933C107.644 347.508 98.4917 338.356 98.4917 327.067V223C98.4917 213.763 91.0036 206.275 81.7667 206.275H18.5833C9.34637 206.275 1.85833 213.763 1.85833 223V408.833C1.85833 428.334 17.6664 444.142 37.1667 444.142V446C16.6401 446 0 429.36 0 408.833V223C0 212.737 8.32004 204.417 18.5833 204.417H81.7667C92.03 204.417 100.35 212.737 100.35 223V327.067C100.35 337.33 108.67 345.65 118.933 345.65H327.067C337.33 345.65 345.65 337.33 345.65 327.067V223C345.65 212.737 353.97 204.417 364.233 204.417H427.417C437.68 204.417 446 212.737 446 223V408.833C446 429.36 429.36 446 408.833 446V444.142C428.334 444.142 444.142 428.334 444.142 408.833Z" fill="url(#logoFront)" fill-opacity="0.2"/><defs><linearGradient id="logoBack" x1="223" y1="204.417" x2="301.979" y2="476.663" gradientUnits="userSpaceOnUse"><stop stop-color="white" stop-opacity="0.05"/><stop offset="1" stop-color="white" stop-opacity="0.02"/></linearGradient><linearGradient id="logoFront" x1="223" y1="204.417" x2="301.979" y2="476.663" gradientUnits="userSpaceOnUse"><stop stop-color="white"/><stop offset="1" stop-color="#999999" stop-opacity="0"/></linearGradient></defs></svg>
-    """##
-}
-
 private struct SharedSVGIconView: View {
     let svg: String
     let fallbackSystemName: String

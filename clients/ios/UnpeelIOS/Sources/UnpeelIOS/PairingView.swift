@@ -114,7 +114,7 @@ struct PairingView: View {
     private var firstPairingContent: some View {
         VStack(spacing: 20) {
             VStack(spacing: 12) {
-                UnpeelBrandLogo(size: 68)
+                ScoutIconView(size: 68)
                 Text("Unpeel")
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(.white)

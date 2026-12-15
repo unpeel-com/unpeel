@@ -60,13 +60,9 @@ let package = Package(
                 .copy("Resources/AppIcon.png"),
                 .copy("Resources/MenuBarMark.svg"),
                 .copy("Resources/TestFlightIcon.png"),
-                // Pixel mascot animation frames (13×13, extracted losslessly
-                // from unpeel-mascot/mascot-animated.webp; same assets as the
-                // iOS app's MascotFrame0…3 imagesets).
-                .copy("Resources/MascotFrame0.png"),
-                .copy("Resources/MascotFrame1.png"),
-                .copy("Resources/MascotFrame2.png"),
-                .copy("Resources/MascotFrame3.png"),
+                // The Scout app-icon tile (dark, like the Dock icon) for the
+                // empty terminal state; same art as the iOS ScoutTile asset.
+                .copy("Resources/ScoutTile.png"),
             ],
             linkerSettings: [
                 .unsafeFlags(

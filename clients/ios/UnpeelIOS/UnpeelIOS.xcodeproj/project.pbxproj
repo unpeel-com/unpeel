@@ -12,13 +12,13 @@
 		18BF661599CECD95CFA53E14 /* RemoteTerminalCanvasLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C40D45609C71DE74AF45813 /* RemoteTerminalCanvasLayoutTests.swift */; };
 		204E0E17C9C474F3A6C86B15 /* TerminalDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14A13E0858FC398FCD66D35E /* TerminalDetailView.swift */; };
 		25FDC5556E66470F1CA4FA39 /* VoiceDictationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DA917AA8CD4A43FA7BF9443 /* VoiceDictationController.swift */; };
-		27E08F0A247347DE298C506F /* MascotView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B2930CBC1E438FE112E8574 /* MascotView.swift */; };
 		2B0BD67198460F70E41BD7FF /* RemoteTerminalScrollPredictionEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D94E06532B93D0CB5BFA8ABF /* RemoteTerminalScrollPredictionEngineTests.swift */; };
 		2D54DB3B183DB3BDD27BA5AC /* SessionScheduleViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1621DE5D505459AF3F03E11F /* SessionScheduleViews.swift */; };
 		36133415189F80B660470436 /* RemoteTerminalStreamTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA9DD529220DBB00767CEA04 /* RemoteTerminalStreamTransport.swift */; };
 		37D068E872F846E2BADD0778 /* RemoteConnectionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 136237BC753D3BB859F6655B /* RemoteConnectionStore.swift */; };
 		3B97BECA1C3A4239D89EDFE7 /* RemoteTerminalScrollPrediction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47A4E1EF7AFF6A227B02227B /* RemoteTerminalScrollPrediction.swift */; };
 		3C4F9310DF145DC876AF9F86 /* RemoteTerminalPrediction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08E727BEFBCEE86B25CBD1A5 /* RemoteTerminalPrediction.swift */; };
+		41EDACA551B464D577DA00F1 /* ScoutIconView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D612866603E44427421A462 /* ScoutIconView.swift */; };
 		452A4CA6B2C1B54AC8604021 /* ImageAnnotationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 710A41D592E31FF23614E491 /* ImageAnnotationView.swift */; };
 		4C34B734488B9837A668C2A4 /* BrowserLiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2447CC0E3C293FA486310CD5 /* BrowserLiveView.swift */; };
 		4D5168CC8CB5AE0043A78244 /* StreamFrameReconcilerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 356480C3F9A7F695EF3F9DB4 /* StreamFrameReconcilerTests.swift */; };
@@ -81,6 +81,7 @@
 		2587BC2C493BEAEC57E4AD9E /* RemoteTerminalWebSocket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteTerminalWebSocket.swift; sourceTree = "<group>"; };
 		26682F9596E7F66A050E29A6 /* AppLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLock.swift; sourceTree = "<group>"; };
 		356480C3F9A7F695EF3F9DB4 /* StreamFrameReconcilerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamFrameReconcilerTests.swift; sourceTree = "<group>"; };
+		3D612866603E44427421A462 /* ScoutIconView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScoutIconView.swift; sourceTree = "<group>"; };
 		3DA917AA8CD4A43FA7BF9443 /* VoiceDictationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceDictationController.swift; sourceTree = "<group>"; };
 		454864BC5A77DB31F7C0A40B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		47A4E1EF7AFF6A227B02227B /* RemoteTerminalScrollPrediction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteTerminalScrollPrediction.swift; sourceTree = "<group>"; };
@@ -89,7 +90,6 @@
 		4DE0A8A88A7C75B1B8C6DE7A /* SessionOrganizeSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionOrganizeSheet.swift; sourceTree = "<group>"; };
 		51A95FD6742717367B56B702 /* DictationReflection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationReflection.swift; sourceTree = "<group>"; };
 		52EEA2336A3740AB8188D474 /* TerminalQueryStripTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalQueryStripTests.swift; sourceTree = "<group>"; };
-		5B2930CBC1E438FE112E8574 /* MascotView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MascotView.swift; sourceTree = "<group>"; };
 		5C70EADE8D0522BAF6E6BA08 /* RemoteDirectTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDirectTransport.swift; sourceTree = "<group>"; };
 		6B38875DF944FBFF6DAD2FCA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		6F2368DFDBAB350B790F5763 /* RemoteDirectTransportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteDirectTransportTests.swift; sourceTree = "<group>"; };
@@ -198,7 +198,6 @@
 				96A6E0A24C494F55C74A71E5 /* DevSettings.swift */,
 				51A95FD6742717367B56B702 /* DictationReflection.swift */,
 				710A41D592E31FF23614E491 /* ImageAnnotationView.swift */,
-				5B2930CBC1E438FE112E8574 /* MascotView.swift */,
 				D50426BA77F15D2EAE5A2F63 /* PairingView.swift */,
 				CBADB142794892CE559C0EAC /* ProjectOrganizeSheet.swift */,
 				C017C4C2C5B8CDB18106CA1E /* PushManager.swift */,
@@ -211,6 +210,7 @@
 				47A4E1EF7AFF6A227B02227B /* RemoteTerminalScrollPrediction.swift */,
 				BA9DD529220DBB00767CEA04 /* RemoteTerminalStreamTransport.swift */,
 				2587BC2C493BEAEC57E4AD9E /* RemoteTerminalWebSocket.swift */,
+				3D612866603E44427421A462 /* ScoutIconView.swift */,
 				4DE0A8A88A7C75B1B8C6DE7A /* SessionOrganizeSheet.swift */,
 				1621DE5D505459AF3F03E11F /* SessionScheduleViews.swift */,
 				CDAD69E4E3089D05983F848D /* SharedIconViews.swift */,
@@ -364,7 +364,6 @@
 				B811FDB432E51119FB2681FE /* DevSettings.swift in Sources */,
 				733B56E538B00ED3D6BA93ED /* DictationReflection.swift in Sources */,
 				452A4CA6B2C1B54AC8604021 /* ImageAnnotationView.swift in Sources */,
-				27E08F0A247347DE298C506F /* MascotView.swift in Sources */,
 				C006ABCAF7FE73BAF92E745D /* PairingView.swift in Sources */,
 				6B62D3C0E8E678C89C9DD6F0 /* ProjectOrganizeSheet.swift in Sources */,
 				5196F87214A4396FCC8A35E0 /* PushManager.swift in Sources */,
@@ -377,6 +376,7 @@
 				3B97BECA1C3A4239D89EDFE7 /* RemoteTerminalScrollPrediction.swift in Sources */,
 				36133415189F80B660470436 /* RemoteTerminalStreamTransport.swift in Sources */,
 				DF75995BF874B48FB50DA8EE /* RemoteTerminalWebSocket.swift in Sources */,
+				41EDACA551B464D577DA00F1 /* ScoutIconView.swift in Sources */,
 				0B4492C4340C5A03C9017B73 /* SessionOrganizeSheet.swift in Sources */,
 				2D54DB3B183DB3BDD27BA5AC /* SessionScheduleViews.swift in Sources */,
 				75361CA26B4DF48E868F7D53 /* SharedIconViews.swift in Sources */,

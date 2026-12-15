@@ -827,9 +827,9 @@ struct EmptyTerminalState: View {
     var body: some View {
         VStack(spacing: 16) {
             // The user parks on this screen while the app connects (or fails
-            // to): the website's animated pixel mascot keeps it company
+            // to): the Scout app icon keeps it company
             // instead of a static brand mark + wifi-slash glyph.
-            PixelMascotView(size: 76)
+            ScoutIconView(size: 76)
                 .padding(.bottom, 4)
             if disconnected {
                 if unreachable {
