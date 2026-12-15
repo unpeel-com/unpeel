@@ -38,7 +38,7 @@ public struct UnpeelIOSRootView: View {
         .animation(.easeOut(duration: 0.18), value: appLock.isLocked)
         .environmentObject(connection)
         .background(PairingSheetHost(connection: connection, store: store))
-        // Bell (activity) + organize sheets live at the ROOT — the same level
+        // Top-bar sheets (gallery, organize, live browser) live at the ROOT — the same level
         // as pairing, which is the only place a `.sheet` presents reliably
         // over the Metal terminal surface.
         .sheet(item: Binding(
@@ -46,18 +46,6 @@ public struct UnpeelIOSRootView: View {
             set: { store.topBarSheet = $0 }
         )) { sheet in
             switch sheet {
-            case .activity:
-                ActivitySessionsPanel(
-                    blocked: store.bellBlockedSessions,
-                    active: store.bellActiveSessions,
-                    recent: store.bellRecentSessions,
-                    projectsByID: store.projectsByID
-                ) { selected in
-                    store.topBarSheet = nil
-                    store.select(selected)
-                }
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
             case .organize:
                 if let session = store.organizeSheetSession {
                     SessionOrganizeSheet(store: store, session: session)
@@ -926,6 +914,10 @@ struct SessionSidebarView: View {
                     .padding(.top, 6)
                 }
 
+                SidebarTabSwitcher(store: store)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 10)
+
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 1) {
@@ -938,6 +930,8 @@ struct SessionSidebarView: View {
                                         unreachable: store.isUnreachable
                                     )
                                 )
+                            } else if store.sidebarTab == .activity {
+                                SidebarActivityList(store: store)
                             } else {
                                 listContent
                                     .id("main")
@@ -2362,5 +2356,113 @@ private struct PairingSheetHost: View {
             .sheet(isPresented: $connection.pairingSheetPresented) {
                 PairingView(connection: connection, store: store)
             }
+    }
+}
+
+/// Projects | Activity, under the workspace header. Activity carries the
+/// signals the old titlebar bell did: a spinner while any agent works, an
+/// orange dot while one is blocked.
+private struct SidebarTabSwitcher: View {
+    var store: RemotePreviewStore
+
+    var body: some View {
+        HStack(spacing: 2) {
+            tab("Projects", .projects)
+            tab("Activity", .activity) {
+                if !store.bellBlockedSessions.isEmpty {
+                    Circle()
+                        .fill(IOSSidebarTheme.attention)
+                        .frame(width: 6, height: 6)
+                } else if !store.bellActiveSessions.isEmpty {
+                    TitlebarBrailleSpinner(color: .white.opacity(0.8))
+                        .scaleEffect(0.75)
+                        .frame(width: 12, height: 12)
+                }
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(.white.opacity(0.06))
+        )
+    }
+
+    private func tab(
+        _ title: String,
+        _ value: RemotePreviewStore.SidebarTab,
+        @ViewBuilder badge: () -> some View = { EmptyView() }
+    ) -> some View {
+        let selected = store.sidebarTab == value
+        return Button {
+            guard !selected else { return }
+            withAnimation(.easeOut(duration: 0.16)) { store.sidebarTab = value }
+        } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                badge()
+            }
+            .foregroundStyle(.white.opacity(selected ? 0.95 : 0.55))
+            .frame(maxWidth: .infinity)
+            .frame(height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(selected ? .white.opacity(0.12) : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Sidebar Activity tab: Blocked, Active, then Recent agents. The open
+/// session keeps a muted highlight; tapping a row opens it and closes the
+/// drawer (and clears its unread dot), like a project-tree row.
+private struct SidebarActivityList: View {
+    var store: RemotePreviewStore
+
+    var body: some View {
+        let blocked = store.bellBlockedSessions
+        let active = store.bellActiveSessions
+        let recent = store.sidebarRecentSessions
+        if blocked.isEmpty && active.isEmpty && recent.isEmpty {
+            Text("Working, blocked, and recent agents show up here.")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.5))
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
+                .padding(.top, 40)
+                .padding(.horizontal, 16)
+        } else {
+            section("Blocked", blocked, working: false, blocked: true)
+            section("Active", active, working: true, blocked: false)
+            section("Recent", recent, working: false, blocked: false)
+        }
+    }
+
+    @ViewBuilder
+    private func section(
+        _ title: String,
+        _ sessions: [RemoteSessionSummary],
+        working: Bool,
+        blocked: Bool
+    ) -> some View {
+        if !sessions.isEmpty {
+            ActivityPanelSectionTitle(title)
+                .padding(.top, 6)
+            ForEach(sessions) { session in
+                ActivityPanelRow(
+                    session: session,
+                    working: working,
+                    blocked: blocked,
+                    projectName: store.projectsByID[session.projectID]?.name,
+                    selected: session.id == store.selectedSessionID
+                ) {
+                    store.select(session)
+                }
+                .id("activity:" + session.id)
+            }
+        }
     }
 }

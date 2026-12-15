@@ -98,7 +98,6 @@ enum TerminalChrome {
 /// on the same view silently breaks presentation in SwiftUI (only one wins) —
 /// which is what was stopping the bell from opening.
 public enum TopBarSheet: String, Identifiable {
-    case activity
     case organize
     /// Folder organize sheet for `store.organizeTargetProjectID` (sidebar
     /// project/group long-press): rename, sort, color.
@@ -557,6 +556,16 @@ struct TerminalTopBar: View {
                     // the button becomes untappable.
                     SharedChromeIconView(icon: .sidebarToggle, size: 18)
                         .frame(width: 40, height: 40)
+                        .overlay(alignment: .topTrailing) {
+                            // A blocked agent anywhere: the sidebar's
+                            // Activity tab lists it.
+                            if !store.bellBlockedSessions.isEmpty {
+                                Circle()
+                                    .fill(IOSSidebarTheme.attention)
+                                    .frame(width: 7, height: 7)
+                                    .offset(x: -5, y: 5)
+                            }
+                        }
                         .contentShape(Rectangle())
                 }
                 .iosCircularGlassControl()
@@ -564,69 +573,61 @@ struct TerminalTopBar: View {
 
                 Spacer(minLength: 0)
 
-                // The bell is always shown — not gated on there being
-                // active/unread sessions (that made it vanish when nothing
-                // was running). Spins while any agent works anywhere;
-                // otherwise a plain bell. The gallery is agent chrome:
-                // shells and App sessions produce no review artifacts, so
-                // only agent sessions get the control (stable per session,
-                // so it never flickers like activity gating would).
-                HStack(spacing: 8) {
+                // Every session action lives in one menu: the bar stays
+                // the title, the sidebar, and this. Activity moved into the
+                // sidebar's Activity tab.
+                Menu {
                     if session.isAgentSession {
                         Button {
                             dismissTerminalKeyboard()
                             galleryPulse = false
                             store.topBarSheet = .gallery
                         } label: {
-                            SharedChromeIconView(icon: .gallery, size: 19)
-                                .frame(width: 40, height: 40)
-                                .contentShape(Rectangle())
+                            Label("Gallery", systemImage: "photo.on.rectangle")
                         }
-                        .iosCircularGlassControl()
-                        .scaleEffect(galleryPulse ? 1.08 : 1)
-                        .animation(
-                            .spring(response: 0.3, dampingFraction: 0.5),
-                            value: galleryPulse
-                        )
-                        .accessibilityLabel("Session gallery")
                     }
-
                     if session.isAgentSession && store.supportsBrowserLive {
                         Button {
                             dismissTerminalKeyboard()
                             store.topBarSheet = .browserLive
                         } label: {
-                            Image(systemName: "macwindow")
-                                .font(.system(size: 17, weight: .medium))
-                                .frame(width: 40, height: 40)
-                                .overlay(alignment: .topTrailing) {
-                                    // The agent is asking you to take over.
-                                    if store.selectedBrowserTakeoverReason != nil {
-                                        Circle()
-                                            .fill(Color.orange)
-                                            .frame(width: 9, height: 9)
-                                            .offset(x: -7, y: 7)
-                                    }
-                                }
-                                .contentShape(Rectangle())
+                            Label(
+                                store.selectedBrowserTakeoverReason == nil
+                                    ? "Live browser" : "Live browser — the agent needs you",
+                                systemImage: "macwindow"
+                            )
                         }
-                        .iosCircularGlassControl()
-                        .accessibilityLabel(
-                            store.selectedBrowserTakeoverReason == nil
-                                ? "Live browser"
-                                : "Live browser, the agent needs you"
-                        )
                     }
-
-                    TitlebarActivityButton(
-                        spinning: !store.bellActiveSessions.isEmpty,
-                        hasBlockers: !store.bellBlockedSessions.isEmpty,
-                        action: {
-                            dismissTerminalKeyboard()
-                            store.topBarSheet = .activity
+                    Button {
+                        dismissTerminalKeyboard()
+                        store.presentSessionOrganize(for: nil)
+                    } label: {
+                        Label("Organize session", systemImage: "slider.horizontal.3")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .overlay(alignment: .topTrailing) {
+                            // The agent is asking you to take over its browser.
+                            if store.selectedBrowserTakeoverReason != nil {
+                                Circle()
+                                    .fill(Color.orange)
+                                    .frame(width: 9, height: 9)
+                                    .offset(x: -7, y: 7)
+                            }
                         }
-                    )
+                        .contentShape(Rectangle())
                 }
+                .menuOrder(.fixed)
+                .iosCircularGlassControl()
+                .scaleEffect(galleryPulse ? 1.08 : 1)
+                .animation(.spring(response: 0.3, dampingFraction: 0.5), value: galleryPulse)
+                .accessibilityLabel(
+                    store.selectedBrowserTakeoverReason == nil
+                        ? "Session actions" : "Session actions, the agent needs you"
+                )
             }
         }
         .padding(.horizontal, 12)
@@ -685,131 +686,6 @@ struct TerminalTopBar: View {
     }
 }
 
-struct TitlebarActivityButton: View {
-    let spinning: Bool
-    let hasBlockers: Bool
-    let action: () -> Void
-
-    private var indicatorColor: Color {
-        hasBlockers ? IOSSidebarTheme.attention : .primary
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Group {
-                if spinning {
-                    TitlebarBrailleSpinner(color: indicatorColor)
-                } else {
-                    SharedChromeIconView(icon: .bell, size: 17)
-                }
-            }
-            .foregroundStyle(indicatorColor)
-            .frame(width: 40, height: 40)
-            .overlay(alignment: .topTrailing) {
-                if hasBlockers {
-                    Circle()
-                        .fill(IOSSidebarTheme.attention)
-                        .frame(width: 7, height: 7)
-                        .overlay {
-                            Circle()
-                                .stroke(TerminalChrome.background, lineWidth: 1.5)
-                        }
-                        .offset(x: -4, y: 4)
-                }
-            }
-            // The shared icon opts out of hit testing — give the label its own
-            // hittable shape so the button stays tappable.
-            .contentShape(Rectangle())
-        }
-        .iosCircularGlassControl()
-        .accessibilityLabel(
-            hasBlockers
-                ? "Show blocked sessions"
-                : spinning ? "Show active sessions" : "Show recent sessions"
-        )
-    }
-}
-
-struct ActivitySessionsPanel: View {
-    let blocked: [RemoteSessionSummary]
-    let active: [RemoteSessionSummary]
-    let recent: [RemoteSessionSummary]
-    var projectsByID: [String: RemoteProjectSummary] = [:]
-    let onSelect: (RemoteSessionSummary) -> Void
-
-    var body: some View {
-        ZStack {
-            Color(hex: 0x16171C).ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if blocked.isEmpty && active.isEmpty && recent.isEmpty {
-                        Text("No active sessions")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.62))
-                            .padding(18)
-                    } else {
-                        if !blocked.isEmpty {
-                            ActivityPanelSectionTitle("Blocked")
-                            ForEach(blocked) { session in
-                                ActivityPanelRow(
-                                    session: session,
-                                    working: false,
-                                    blocked: true,
-                                    projectName: projectsByID[session.projectID]?.name
-                                ) {
-                                    onSelect(session)
-                                }
-                            }
-                        }
-
-                        if !active.isEmpty {
-                            if !blocked.isEmpty {
-                                activityDivider
-                            }
-                            ActivityPanelSectionTitle("Active")
-                            ForEach(active) { session in
-                                ActivityPanelRow(
-                                    session: session,
-                                    working: true,
-                                    blocked: false,
-                                    projectName: projectsByID[session.projectID]?.name
-                                ) {
-                                    onSelect(session)
-                                }
-                            }
-                        }
-
-                        if !recent.isEmpty {
-                            if !blocked.isEmpty || !active.isEmpty {
-                                activityDivider
-                            }
-                            ActivityPanelSectionTitle("Recent")
-                            ForEach(recent) { session in
-                                ActivityPanelRow(
-                                    session: session,
-                                    working: false,
-                                    blocked: false,
-                                    projectName: projectsByID[session.projectID]?.name
-                                ) {
-                                    onSelect(session)
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(EdgeInsets(top: 16, leading: 12, bottom: 20, trailing: 12))
-            }
-        }
-        .environment(\.colorScheme, .dark)
-    }
-
-    private var activityDivider: some View {
-        Divider()
-            .overlay(.white.opacity(0.10))
-            .padding(.vertical, 8)
-    }
-}
-
 struct ActivityPanelSectionTitle: View {
     let title: String
 
@@ -831,6 +707,8 @@ struct ActivityPanelRow: View {
     let working: Bool
     let blocked: Bool
     var projectName: String? = nil
+    /// The open session (sidebar Activity tab): muted background.
+    var selected = false
     let onSelect: () -> Void
 
     var body: some View {
@@ -893,6 +771,11 @@ struct ActivityPanelRow: View {
                 }
             }
             .padding(EdgeInsets(top: 7, leading: 8, bottom: 7, trailing: 8))
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(selected ? .white.opacity(0.09) : .clear)
+            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

@@ -242,6 +242,10 @@ public final class RemotePreviewStore {
         )
     }
     public var sessionsDrawerPresented = false
+    /// The sidebar's two tabs: the project tree, or Activity (blocked,
+    /// working, then recent agents). Remembered across drawer opens.
+    public enum SidebarTab: Hashable { case projects, activity }
+    public var sidebarTab: SidebarTab = .projects
     /// Live rightward distance (points) of an in-progress open-drag from the
     /// terminal, so the drawer can follow the finger and peek in before the
     /// gesture commits. `nil` when no open-drag is active.
@@ -835,6 +839,31 @@ public final class RemotePreviewStore {
                 return Self.lifecycleThenIDComesBefore(lhs, rhs)
             }
             .prefix(8)
+            .map { $0 }
+    }
+
+    /// Sidebar Activity tab "Recent": agents only (a plain terminal is not
+    /// something to come back to), unread first, then newest. Unlike the
+    /// old bell sheet it keeps the open session, so the row it highlights
+    /// is where you are.
+    public var sidebarRecentSessions: [RemoteSessionSummary] {
+        let reservedIDs = Set((bellBlockedSessions + bellActiveSessions).map(\.id))
+            .union(snapshot.sessions.compactMap { session in
+                session.status == .running && session.activity == .working
+                    ? session.id : nil
+            })
+        return Self.uniquedActivitySessions(
+            snapshot.sessions.filter {
+                $0.supportsIOSSessionAPI
+                    && $0.isAgentSession
+                    && !reservedIDs.contains($0.id)
+            }
+        )
+            .sorted { lhs, rhs in
+                if lhs.unread != rhs.unread { return lhs.unread }
+                return Self.lifecycleThenIDComesBefore(lhs, rhs)
+            }
+            .prefix(40)
             .map { $0 }
     }
 
