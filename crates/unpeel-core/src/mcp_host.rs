@@ -3111,6 +3111,7 @@ target nor created it."
             "Unknown session id '{target}'. Use list_sessions to find valid targets."
         ));
     }
+    crate::schedules::require_agent_session(&target)?;
     let timing = spec.resolve(now)?;
     let created = crate::schedules::edit(|file| {
         crate::schedules::insert(

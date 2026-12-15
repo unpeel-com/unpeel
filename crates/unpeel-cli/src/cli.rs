@@ -1224,6 +1224,7 @@ fn schedules_cli(parsed: &Args) -> Result<i32, String> {
                 }
                 return Ok(crate::mcp_cli::call("sessions", arguments, Some("schedule")));
             }
+            schedules::require_agent_session(&row.id)?;
             let now = schedules::now_ms();
             let timing = spec.resolve(now)?;
             let created = schedules::edit(|file| {

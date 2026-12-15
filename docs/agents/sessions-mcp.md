@@ -205,9 +205,12 @@ writing OS scheduler jobs (launchd, cron) that ran invisible headless copies.
   disabled at once. Missed by more than 12 h while the Host was off →
   skipped; a shorter outage catches up once. Results land in
   `last_result` (`delivered` / `skipped: …` / `failed: …`).
-- The `[scheduled message, id:…, <when>]` header is added only when the
-  Session has a detected agent runtime (`active_runtime_id`); a plain shell
-  gets just the text, which it would otherwise try to run as a command.
+- A schedule is a message **to an agent**, never a shell command: creating
+  one requires an agent Session (launched as an agent, or one running in it
+  now), and when it comes due with no agent running there (a plain shell,
+  or the agent quit) it is skipped as `skipped: no agent running` — nothing
+  is typed into the shell. The message arrives with a
+  `[scheduled message, id:…, <when>]` header line.
   Text starting with `/` (`/loop 5m …`, `/compact`) is a command for the
   agent and is always typed bare, so the slash command still runs.
 - Policy: an agent may schedule its own Session without a prompt (a

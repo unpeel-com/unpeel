@@ -339,6 +339,17 @@ struct RootView: View {
             }
             .keyboardShortcut("b", modifiers: .command)
 
+            // Only while something is scheduled: opens the sidebar on the
+            // schedules list.
+            if !store.visibleSchedules.isEmpty {
+                TitlebarScheduledButton(
+                    anyEnabled: store.visibleSchedules.contains(where: \.enabled),
+                    isActive: store.activitySidebarVisible && !store.sidebarCollapsed
+                        && store.activitySidebarMode == .scheduled,
+                    onToggle: { store.toggleActivitySidebar(.scheduled) }
+                )
+            }
+
             // Global across every cached workspace. Remote project trees are
             // indexed when their bootstrap changes, not during this render.
             // Toggles the sidebar between the project tree and the
@@ -350,16 +361,6 @@ struct RootView: View {
                 onToggle: { store.toggleActivitySidebar(.activity) }
             )
 
-            // Only while something is scheduled: opens the sidebar on the
-            // schedules list.
-            if !store.visibleSchedules.isEmpty {
-                TitlebarScheduledButton(
-                    anyEnabled: store.visibleSchedules.contains(where: \.enabled),
-                    isActive: store.activitySidebarVisible && !store.sidebarCollapsed
-                        && store.activitySidebarMode == .scheduled,
-                    onToggle: { store.toggleActivitySidebar(.scheduled) }
-                )
-            }
 
             if store.selectedHostScope == .local {
                 // ⇧⌘R jumps straight to the Local recent-activity page.

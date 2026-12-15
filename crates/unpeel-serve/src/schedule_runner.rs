@@ -1,5 +1,6 @@
-//! Runs session schedules (`unpeel_core::schedules`): when one is due and its
-//! bound Session is running and idle, type the schedule's text into it.
+//! Runs session schedules (`unpeel_core::schedules`): when one is due and the
+//! agent in its bound Session is idle, type the message to that agent. A
+//! Session with no agent running (a plain shell) is skipped, never typed into.
 //! Busy Sessions are retried until `BUSY_GIVE_UP_MS`; stopped Sessions are
 //! skipped (never auto-resumed); removed Sessions disable the schedule.
 
@@ -22,6 +23,15 @@ pub struct ScheduleRunner {
 
 fn target_state(rows: &HashMap<&str, &SessionRow>, session_id: &str) -> TargetState {
     match rows.get(session_id) {
+        Some(row)
+            if row.running
+                && !row
+                    .active_runtime_id
+                    .as_deref()
+                    .is_some_and(schedules::runtime_is_agent) =>
+        {
+            TargetState::NoAgent
+        }
         Some(row) if row.running => match row.status {
             Status::Idle => TargetState::Ready,
             Status::Exited => TargetState::NotRunning,
@@ -80,12 +90,7 @@ impl ScheduleRunner {
                         trace(&format!("{} {reason}", schedule.id));
                         schedules::record_outcome(schedule, now, reason, false, *disable);
                     }
-                    Some(Decision::Deliver) => {
-                        let agent = by_id
-                            .get(schedule.session_id.as_str())
-                            .is_some_and(|row| row.active_runtime_id.is_some());
-                        to_deliver.push((schedule.clone(), agent));
-                    }
+                    Some(Decision::Deliver) => to_deliver.push(schedule.clone()),
                     _ => {}
                 }
             }
@@ -94,7 +99,7 @@ impl ScheduleRunner {
         let Ok(to_deliver) = claimed else {
             return;
         };
-        for (schedule, agent) in to_deliver {
+        for schedule in to_deliver {
             if let Ok(mut set) = self.in_flight.lock() {
                 set.insert(schedule.id.clone());
             }
@@ -102,7 +107,7 @@ impl ScheduleRunner {
             let spawned = std::thread::Builder::new()
                 .name("unpeel-serve-schedule".into())
                 .spawn(move || {
-                    let outcome = schedules::deliver(&schedule, agent);
+                    let outcome = schedules::deliver(&schedule);
                     let at = schedules::now_ms();
                     let (result, delivered) = match &outcome {
                         Ok(()) => ("delivered".to_string(), true),

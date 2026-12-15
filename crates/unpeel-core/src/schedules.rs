@@ -446,6 +446,9 @@ pub enum TargetState {
     Removed,
     /// Present but its terminal is not running.
     NotRunning,
+    /// Running, but no agent is in it (a plain shell, or the agent quit):
+    /// a schedule is a message TO an agent and is never typed into a shell.
+    NoAgent,
     /// Running, and its agent is working, blocked on the user, or starting.
     Busy,
     /// Running and idle: safe to type into.
@@ -483,6 +486,10 @@ pub fn decide(schedule: &Schedule, now_ms: u64, target: TargetState) -> Decision
             reason: "skipped: session not running",
             disable: false,
         },
+        TargetState::NoAgent => Decision::Skip {
+            reason: "skipped: no agent running",
+            disable: false,
+        },
         _ if overdue > CATCH_UP_WINDOW_MS => Decision::Skip {
             reason: "skipped: missed while the Host was off",
             disable: false,
@@ -518,18 +525,55 @@ pub fn envelope(schedule: &Schedule) -> String {
     )
 }
 
-/// Type the schedule's text into its Session and press Enter — the same
-/// terminal recipe as `sessions.send_text`. Callers own the due/ready
-/// decision; this is the effect. `with_envelope` is for an agent occupant:
-/// a plain shell would try to run the header line as a command.
-pub fn deliver(schedule: &Schedule, with_envelope: bool) -> Result<(), String> {
+/// Type the schedule's message to the agent in its Session and press Enter
+/// — the same terminal recipe as `sessions.send_text`. Callers own the
+/// due/ready decision (`TargetState::Ready` means an agent is there); this
+/// is the effect.
+pub fn deliver(schedule: &Schedule) -> Result<(), String> {
     let text = crate::session_input::sanitize_paste_text(&schedule.text);
-    let body = if with_envelope && !is_slash_command(&text) {
+    let body = if !is_slash_command(&text) {
         format!("{}\n{}", envelope(schedule), text)
     } else {
         text
     };
     crate::session_input::deliver_sanitized_text(&schedule.session_id, &body, true)
+}
+
+/// Whether a catalog runtime id names an agent (not a shell or App).
+pub fn runtime_is_agent(runtime_id: &str) -> bool {
+    crate::runtime_catalog::builtin_runtime_catalog()
+        .by_id(runtime_id)
+        .is_some_and(|runtime| {
+            runtime.display.kind == crate::runtime_catalog::RuntimeKind::Agent
+        })
+}
+
+/// Schedules message an agent, so the target must be an agent Session:
+/// launched as one, or with one running in it now. A plain terminal is
+/// refused — a schedule is never a way to run shell commands.
+pub fn require_agent_session(session_id: &str) -> Result<(), String> {
+    let manifest = crate::session_host::load_manifest(session_id)
+        .ok_or_else(|| "unknown session".to_string())?;
+    let running_agent = crate::session_host::active_runtime_id(&manifest)
+        .is_some_and(runtime_is_agent);
+    let launched_agent = manifest
+        .session
+        .command
+        .split_whitespace()
+        .next()
+        .and_then(|program| program.rsplit('/').next())
+        .and_then(|alias| {
+            crate::runtime_catalog::builtin_runtime_catalog()
+                .by_command_alias_for_current_platform(alias)
+        })
+        .is_some_and(|runtime| {
+            runtime.display.kind == crate::runtime_catalog::RuntimeKind::Agent
+        });
+    if running_agent || launched_agent {
+        Ok(())
+    } else {
+        Err("schedules send a message to an agent, and no agent runs in that session".into())
+    }
 }
 
 /// A message that IS a command for the agent (`/loop 5m …`, `/compact`):
@@ -662,6 +706,9 @@ pub fn controller_response(body: &Value) -> (u16, Value) {
             };
             if !crate::session_host::session_dir(session_id).is_dir() {
                 return (404, serde_json::json!({ "error": "unknown session" }));
+            }
+            if let Err(error) = require_agent_session(session_id) {
+                return (409, serde_json::json!({ "error": error }));
             }
             edit(|file| {
                 insert(
@@ -813,6 +860,11 @@ mod tests {
         assert!(matches!(
             decide(&s, at(0), TargetState::NotRunning),
             Decision::Skip { disable: false, .. }
+        ));
+        // A plain shell (or an agent that quit) never gets typed into.
+        assert!(matches!(
+            decide(&s, at(0), TargetState::NoAgent),
+            Decision::Skip { reason: "skipped: no agent running", disable: false }
         ));
         assert!(matches!(
             decide(&s, at(0), TargetState::Removed),

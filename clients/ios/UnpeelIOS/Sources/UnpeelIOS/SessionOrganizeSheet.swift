@@ -168,7 +168,11 @@ struct SessionOrganizeSheet: View {
                     }
                 }
 
-                if store.supportsSchedules {
+                // Schedules message an agent: offered on agent sessions
+                // (plus any session that still has old ones to remove).
+                if store.supportsSchedules,
+                   session.isAgentSession
+                    || !store.schedules(forSession: session.id).isEmpty {
                     SessionSchedulesSection(store: store, session: session)
                 }
 
