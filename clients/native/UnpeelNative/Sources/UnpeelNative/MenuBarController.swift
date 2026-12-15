@@ -26,7 +26,7 @@ final class MenuBarController: NSObject {
     /// Invoked with a workspace-qualified row when clicked — the app brings
     /// the window back, scopes to its Host, and reveals the session.
     private let onSelect: (GlobalActivityMenuItem) -> Void
-    /// Opens the app-wide "All recent" page in this instance's window.
+    /// Opens the sidebar Activity list (Unread + Recent) in this instance's window.
     private let onShowAllRecent: () -> Void
     private let statusItem: NSStatusItem
     private let popover = NSPopover()

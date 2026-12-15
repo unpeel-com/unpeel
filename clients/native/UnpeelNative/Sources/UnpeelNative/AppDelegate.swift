@@ -124,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, SPUU
             },
             onShowAllRecent: { [weak self] in
                 self?.showMainWindow()
-                self?.store?.openRecentActivity()
+                self?.store?.showActivitySidebar()
             }
         )
 

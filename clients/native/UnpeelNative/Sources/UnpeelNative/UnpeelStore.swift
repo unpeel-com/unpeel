@@ -463,10 +463,16 @@ final class UnpeelStore: ObservableObject {
         if activitySidebarVisible && !sidebarCollapsed {
             activitySidebarVisible = false
         } else {
-            if settingsVisible { closeSettings() }
-            if sidebarCollapsed { sidebarCollapsed = false }
-            activitySidebarVisible = true
+            showActivitySidebar()
         }
+    }
+
+    /// Opens the sidebar's Activity list (Unread + Recent), expanding a
+    /// collapsed sidebar; never toggles it closed.
+    func showActivitySidebar() {
+        if settingsVisible { closeSettings() }
+        if sidebarCollapsed { sidebarCollapsed = false }
+        activitySidebarVisible = true
     }
 
     /// Sessions the user opted into a "finished" push notification for
