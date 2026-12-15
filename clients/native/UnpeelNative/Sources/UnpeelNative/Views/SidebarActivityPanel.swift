@@ -291,11 +291,23 @@ struct SidebarActivityPanel: View {
 
     private func scheduledRow(_ schedule: SessionSchedule) -> some View {
         let session = store.displaySessionsByID[schedule.sessionID]
+        // The agent that set it up, when that was another Session (an agent
+        // scheduling for itself is just the target).
+        let creatorID = schedule.createdBy.hasPrefix("session:")
+            ? String(schedule.createdBy.dropFirst("session:".count)) : nil
+        let creator = creatorID
+            .flatMap { $0 == schedule.sessionID ? nil : store.displaySessionsByID[$0] }
+        func label(_ entry: SessionEntry) -> String {
+            entry.label.isEmpty ? "Untitled session" : entry.label
+        }
         var parts = [schedule.timing.description]
         if let session {
-            parts.append(session.label.isEmpty ? "Untitled session" : session.label)
+            parts.append(creator == nil ? label(session) : "to \(label(session))")
         } else {
             parts.append("session removed")
+        }
+        if let creator {
+            parts.append("from \(label(creator))")
         }
         if !schedule.enabled {
             parts.append("Paused")
@@ -307,8 +319,9 @@ struct SidebarActivityPanel: View {
         } else if schedule.lastRunSkipped, let result = schedule.lastResult {
             parts.append("last " + result.replacingOccurrences(of: "skipped: ", with: "skipped — "))
         }
-        let command = session?.command ?? ""
-        let leading: AnyView = session == nil
+        // The agent's logo leads: the one that set it up, else the target's.
+        let command = creator?.presentationCommand ?? session?.presentationCommand ?? ""
+        let leading: AnyView = session == nil && creator == nil
             ? AnyView(Image(systemName: "clock")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.mutedForeground))
@@ -339,6 +352,9 @@ struct SidebarActivityPanel: View {
             }
             if session != nil {
                 Button("Open session") { store.revealSessionInSidebar(schedule.sessionID) }
+            }
+            if let creator, let creatorID {
+                Button("Open \(label(creator))") { store.revealSessionInSidebar(creatorID) }
             }
             Button("Copy message") {
                 NSPasteboard.general.clearContents()
