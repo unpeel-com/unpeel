@@ -191,7 +191,9 @@ struct TerminalDetailView: View {
                     if store.browserAskCardSessionID != session.id {
                         TerminalCornerButtons(store: store, session: session)
                             .frame(maxWidth: .infinity, alignment: .trailing)
-                            .padding(.top, SessionDetailLayout.terminalTopInset + 6)
+                            // Just under the bar (same safe-area frame as
+                            // the bar), just inside the terminal card's top edge.
+                            .padding(.top, 72)
                             .padding(.horizontal, 12)
                             .zIndex(4)
                             .transition(.opacity)
@@ -986,7 +988,7 @@ struct BrowserLiveThumbnail: View {
 /// The top bar's browser button: a ghost icon that shimmers while the agent
 /// is browsing and carries an orange dot while it asks for a person.
 /// The session's Browser (while the agent has one open) and Artifacts
-/// buttons, side by side in the terminal's top right corner, in the same
+/// buttons, stacked in the terminal's top right corner, in the same
 /// glass style as the bar's controls.
 struct TerminalCornerButtons: View {
     let store: RemotePreviewStore
@@ -998,7 +1000,7 @@ struct TerminalCornerButtons: View {
     private static let captureArtifactKinds: Set<String> = ["screenshots", "computer"]
 
     var body: some View {
-        HStack(spacing: 10) {
+        VStack(spacing: 10) {
             if session.isAgentSession && store.supportsBrowserLive && session.browserOpen {
                 BrowserTopBarButton(
                     busy: session.browserBusy,
