@@ -1671,7 +1671,7 @@ fn browser_tool_definition() -> Value {
                     "description": "What to do; see the tool description and help"
                 },
                 "url": { "type": "string", "description": "open: URL to open" },
-                "target": { "type": "string", "description": "click/fill/type/get: snapshot ref (@e1) or CSS selector" },
+                "target": { "type": "string", "description": "click/fill/type/get/request_input: snapshot ref (@e1) or CSS selector; request_input also \"focused\"" },
                 "text": { "type": "string", "description": "fill/type: text to enter" },
                 "key": { "type": "string", "description": "press: key or combination (Enter, Tab, Control+a)" },
                 "what": { "type": "string", "enum": ["text", "html", "value", "url", "title", "count"], "description": "get: what to read (element reads need target)" },

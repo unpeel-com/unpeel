@@ -356,7 +356,13 @@ Host kinds and every transport carry it).
   waiting call deletes as it reads it. With `target`, Unpeel types the value
   there through the engine's `batch` on stdin (never argv; then Enter with
   `submit`) and the agent is told only that it was entered; the engine's
-  output is not passed on, and a failure discards the value. Without
+  output is not passed on, and a failure discards the value. `target:
+  "focused"` (or `focused: true`) types it as real key events (`keyboard
+  type`) into whatever has focus — for a field in a cross-origin frame the
+  snapshot cannot see into (Apple's sign-in) or a code split into one box
+  per digit — and only when the Host's focus check says `editable` or
+  `frame`; otherwise the value is discarded and the agent is told to focus
+  the field (click it) and ask again. A `secret` may use it. Without
   `target`, a `code`/`text` value is returned; `secret` requires `target`.
   The value never reaches `trace.log` or any other file. The iPhone opens a
   sheet (number pad and one-time-code autofill for codes, a secure field for

@@ -2456,6 +2456,28 @@ const INPUT_WAIT_DEFAULT_SECS: u64 = 300;
 /// with `submit`) and the agent learns only that it was entered: the value
 /// never reaches the conversation. Without one, a `code` or `text` value is
 /// returned; a `secret` always needs a field.
+/// `request_input`'s target for "whatever field has focus".
+const FOCUSED_TARGET: &str = "focused";
+
+/// The field `request_input` types into: a ref or selector, `"focused"`
+/// (also `focused: true`), or none (the value is returned).
+fn input_target(args: &Value) -> Option<String> {
+    if args.get("focused").and_then(Value::as_bool) == Some(true) {
+        return Some(FOCUSED_TARGET.to_owned());
+    }
+    optional_str(args, "target")
+        .or_else(|| optional_str(args, "ref"))
+        .map(str::trim)
+        .filter(|target| !target.is_empty())
+        .map(|target| {
+            if target.eq_ignore_ascii_case(FOCUSED_TARGET) {
+                FOCUSED_TARGET.to_owned()
+            } else {
+                target.to_owned()
+            }
+        })
+}
+
 fn tool_request_input(args: &Value) -> Result<String, String> {
     let reason = crate::browser_live::sanitize_takeover_reason(required_str(args, "reason")?);
     if reason.is_empty() {
@@ -2470,15 +2492,11 @@ fn tool_request_input(args: &Value) -> Result<String, String> {
         Some(raw) => crate::browser_live::InputKind::parse(raw)
             .ok_or("kind must be \"code\", \"text\", or \"secret\".")?,
     };
-    let target = optional_str(args, "target")
-        .or_else(|| optional_str(args, "ref"))
-        .map(str::trim)
-        .filter(|target| !target.is_empty())
-        .map(str::to_owned);
+    let target = input_target(args);
     if kind == crate::browser_live::InputKind::Secret && target.is_none() {
         return Err(
             "A secret is never returned to you: pass target (the field's snapshot ref, \
-e.g. @e5) so Unpeel types it there."
+e.g. @e5, or \"focused\" for the field that has focus) so Unpeel types it there."
                 .into(),
         );
     }
@@ -2560,7 +2578,30 @@ without it.",
         return Ok(format!("The person entered: {value}"));
     };
     crate::mcp_progress::report("Entering the value");
-    let mut commands = vec![json!(["fill", target, value])];
+    let focused = target == FOCUSED_TARGET;
+    if focused {
+        // Typed as real key events into whatever has focus, so it reaches a
+        // cross-origin sign-in frame and one-box-per-digit code fields. Only
+        // when something typeable has focus; otherwise the value is dropped.
+        let focus = crate::browser_live::focused_element_kind(&session_id);
+        if !focus
+            .as_deref()
+            .is_some_and(crate::browser_live::focus_accepts_typing)
+        {
+            drop(value);
+            return Err(
+                "The person entered a value, but no text field has focus in the \
+browser, so it was discarded. Focus the field first (click it), then call request_input again \
+with target \"focused\"."
+                    .into(),
+            );
+        }
+    }
+    let mut commands = vec![if focused {
+        json!(["keyboard", "type", value])
+    } else {
+        json!(["fill", target, value])
+    }];
     if submit {
         commands.push(json!(["press", "Enter"]));
     }
@@ -2578,8 +2619,13 @@ without it.",
         Some(batch.into_bytes()),
     ) {
         Ok(_) => Ok(format!(
-            "The person entered the value into {target}{}. Take a fresh snapshot to see what \
+            "The person entered the value into {}{}. Take a fresh snapshot to see what \
 happened.",
+            if focused {
+                "the focused field"
+            } else {
+                target.as_str()
+            },
             if submit {
                 " and it was submitted (Enter)"
             } else {
@@ -2991,8 +3037,11 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         or SMS code sent to their phone, a CAPTCHA answer. They are notified and answer on their \
         phone or Mac; this call waits for them. Pass target (the field's snapshot ref) and Unpeel \
         types the value there (submit presses Enter): you are told only that it was entered, never \
-        the value. Without target a code or text value is returned to you. A secret (a password) \
-        always needs target. Never ask for codes or passwords in the conversation.",
+        the value. target \"focused\" types into whichever field has focus (click it first): use \
+        it when the field sits in a frame your snapshot cannot see into (a sign-in widget) or is \
+        split into one box per digit. Without target a code or text value is returned to you. A \
+        secret (a password) always needs target. Never ask for codes or passwords in the \
+        conversation.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3010,7 +3059,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                     "target": {
                         "type": "string",
                         "description": "Snapshot ref (@e5) or CSS selector of the field to type \
-        the value into.",
+        the value into, or \"focused\" for the field that has focus.",
                     },
                     "submit": {
                         "type": "boolean",
@@ -3190,6 +3239,23 @@ mod tests {
         assert!(kind.unwrap_err().contains("kind must be"));
         let reason = tool_request_input(&json!({"reason": "  "}));
         assert!(reason.is_err());
+        // "focused" names the field with focus; a secret may use it.
+        assert_eq!(
+            input_target(&json!({"target": "Focused"})).as_deref(),
+            Some("focused")
+        );
+        assert_eq!(
+            input_target(&json!({"focused": true})).as_deref(),
+            Some("focused")
+        );
+        assert_eq!(
+            input_target(&json!({"target": " @e5 "})).as_deref(),
+            Some("@e5")
+        );
+        assert_eq!(input_target(&json!({})), None);
+        assert!(crate::browser_live::focus_accepts_typing("frame"));
+        assert!(crate::browser_live::focus_accepts_typing("editable"));
+        assert!(!crate::browser_live::focus_accepts_typing("none"));
     }
 
     #[test]
