@@ -173,7 +173,6 @@ struct SidebarActivityPanel: View {
         case skeleton
         case activity(GlobalActivityMenuItem, ActivityRowKind)
         case recent(ActivityLogEntry)
-        case schedule(SessionSchedule)
 
         /// Session rows share one id space across sections — that shared
         /// identity is what lets a row animate between sections.
@@ -183,7 +182,6 @@ struct SidebarActivityPanel: View {
             case .skeleton: return "skeleton"
             case let .activity(item, _): return "session:" + item.session.sessionID
             case let .recent(entry): return "session:" + entry.sessionID
-            case let .schedule(schedule): return "schedule:" + schedule.id
             }
         }
     }
@@ -195,14 +193,6 @@ struct SidebarActivityPanel: View {
         var seen = Set<String>()
         func add(_ item: ActivityListItem) {
             if seen.insert(item.id).inserted { items.append(item) }
-        }
-        if store.activitySidebarMode == .scheduled {
-            // The clock's list: schedules only.
-            if !schedules.isEmpty {
-                add(.header("Scheduled"))
-                schedules.forEach { add(.schedule($0)) }
-            }
-            return items
         }
         let recent = recentEntries
         if recentLoading && activity.rowCount == 0 {
@@ -243,8 +233,6 @@ struct SidebarActivityPanel: View {
             activityRow(activityItem, kind: kind)
         case let .recent(entry):
             recentRow(entry)
-        case let .schedule(schedule):
-            scheduledRow(schedule)
         }
     }
 
@@ -276,106 +264,9 @@ struct SidebarActivityPanel: View {
     }
 
 
-    /// On first, then paused; each group soonest first.
-    private var schedules: [SessionSchedule] {
-        store.visibleSchedules.sorted { a, b in
-            if a.enabled != b.enabled { return a.enabled }
-            return (a.nextRun ?? .distantFuture) < (b.nextRun ?? .distantFuture)
-        }
-    }
-
     /// Schedules that are on, keyed by the Session they type into.
     private var enabledSchedulesBySession: [String: [SessionSchedule]] {
-        Dictionary(grouping: schedules.filter(\.enabled), by: \.sessionID)
-    }
-
-    private func scheduledRow(_ schedule: SessionSchedule) -> some View {
-        let session = store.displaySessionsByID[schedule.sessionID]
-        // The agent that set it up, when that was another Session (an agent
-        // scheduling for itself is just the target).
-        let creatorID = schedule.createdBy.hasPrefix("session:")
-            ? String(schedule.createdBy.dropFirst("session:".count)) : nil
-        let creator = creatorID
-            .flatMap { $0 == schedule.sessionID ? nil : store.displaySessionsByID[$0] }
-        func label(_ entry: SessionEntry) -> String {
-            entry.label.isEmpty ? "Untitled session" : entry.label
-        }
-        var parts = [schedule.timing.description]
-        if let session {
-            parts.append(creator == nil ? label(session) : "to \(label(session))")
-        } else {
-            parts.append("session removed")
-        }
-        if let creator {
-            parts.append("from \(label(creator))")
-        }
-        if !schedule.enabled {
-            parts.append("Paused")
-        } else if let next = schedule.nextRun {
-            parts.append("next \(Self.untilString(next))")
-        }
-        if schedule.lastRunFailed {
-            parts.append("last send failed")
-        } else if schedule.lastRunSkipped, let result = schedule.lastResult {
-            parts.append("last " + result.replacingOccurrences(of: "skipped: ", with: "skipped — "))
-        }
-        // The agent's logo leads: the one that set it up, else the target's.
-        let command = creator?.presentationCommand ?? session?.presentationCommand ?? ""
-        let leading: AnyView = session == nil && creator == nil
-            ? AnyView(Image(systemName: "clock")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.mutedForeground))
-            : AnyView(ToolIconView(command: command, size: SidebarRecentRow.iconSize))
-        return SidebarRecentRow(
-            title: schedule.title,
-            subtitle: parts.joined(separator: " · "),
-            command: command,
-            alive: true,
-            leading: leading,
-            // A row in the Scheduled section needs no badge to say so.
-            scheduled: false,
-            // Stop = pause: reversible, one click, no dialog.
-            onStopSchedule: schedule.enabled ? { store.applySchedule(.pause, schedule) } : nil
-        ) {
-            if session != nil { store.revealSessionInSidebar(schedule.sessionID) }
-        }
-        .opacity(schedule.enabled ? 1 : 0.55)
-        .help(schedule.text)
-        .contextMenu {
-            Button("Send now") { store.applySchedule(.runNow, schedule) }
-                .disabled(session == nil)
-            if schedule.enabled {
-                Button("Pause") { store.applySchedule(.pause, schedule) }
-            } else {
-                Button("Resume") { store.applySchedule(.resume, schedule) }
-                    .disabled(session == nil)
-            }
-            if session != nil {
-                Button("Open session") { store.revealSessionInSidebar(schedule.sessionID) }
-            }
-            if let creator, let creatorID {
-                Button("Open \(label(creator))") { store.revealSessionInSidebar(creatorID) }
-            }
-            Button("Copy message") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(schedule.text, forType: .string)
-            }
-            Button("Copy schedule ID") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(schedule.id, forType: .string)
-            }
-            Divider()
-            Button("Remove schedule…") { store.confirmRemoveSchedule(schedule) }
-        }
-    }
-
-    /// "in 5m / in 3h / in 2d".
-    static func untilString(_ date: Date, now: Date = Date()) -> String {
-        let minutes = max(0, Int(date.timeIntervalSince(now) / 60))
-        if minutes < 1 { return "now" }
-        if minutes < 60 { return "in \(minutes)m" }
-        if minutes < 60 * 24 { return "in \(minutes / 60)h" }
-        return "in \(minutes / (60 * 24))d"
+        Dictionary(grouping: store.visibleSchedules.filter(\.enabled), by: \.sessionID)
     }
 
     /// Until the first Host snapshot lands, Recent rows have no live titles
@@ -412,11 +303,8 @@ struct SidebarActivityPanel: View {
             command: entry.command,
             alive: session != nil,
             scheduled: !schedules.isEmpty,
-            selected: store.selectedSessionID == entry.sessionID,
-            // One schedule: pause it from here. Several: the Scheduled
-            // section below lists each with its own Stop.
-            onStopSchedule: schedules.count == 1
-                ? { store.applySchedule(.pause, schedules[0]) } : nil
+            // Managed in Settings ▸ Schedules; the badge just says so.
+            selected: store.selectedSessionID == entry.sessionID
         ) {
             store.revealSessionInSidebar(entry.sessionID)
         }
@@ -453,13 +341,10 @@ struct SidebarActivityPanel: View {
 
     private var emptyState: some View {
         VStack(spacing: 6) {
-            let scheduled = store.activitySidebarMode == .scheduled
-            Text(scheduled ? "Nothing scheduled" : "No active sessions")
+            Text("No active sessions")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.foreground)
-            Text(scheduled
-                 ? "Ask an agent to schedule a message, or use unpeel schedules add."
-                 : "Active, unread, and recent sessions show up here.")
+            Text("Active, unread, and recent sessions show up here.")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.mutedForeground)
                 .multilineTextAlignment(.center)
@@ -631,8 +516,7 @@ struct SidebarActivityFooter: View {
     var body: some View {
         let finished = model.activity.finished
         HStack(spacing: 2) {
-            if store.activitySidebarMode == .activity,
-               !finished.isEmpty, store.canMarkActivityItemsRead(finished) {
+            if !finished.isEmpty, store.canMarkActivityItemsRead(finished) {
                 ActivityMenuFooterRow(
                     title: "Mark all as read",
                     systemImage: "checkmark",

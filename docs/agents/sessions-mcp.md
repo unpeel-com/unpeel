@@ -201,15 +201,19 @@ writing OS scheduler jobs (launchd, cron) that ran invisible headless copies.
   (local `HH:MM`, optional ISO weekdays), `interval` (≥ 5 min), `once`.
 - Runner: `unpeel-serve` `schedule_runner.rs`, every 15 s from the worker
   tick. Due and idle → delivered. Busy/blocked/starting → retried for up to
-  an hour, then skipped. Stopped → skipped (never auto-resumed). Removed →
+  an hour, then skipped. Stopped → resumed first (the Controller's
+  Resume; an agent that quit to its live shell gets Resume Agent), then
+  delivered once its agent is idle; not back within 3 min → `skipped: the
+  agent didn't come back up`. The user set the schedule up, so bringing its
+  agent back is the scheduled action, not a surprise one. Removed →
   disabled at once. Missed by more than 12 h while the Host was off →
   skipped; a shorter outage catches up once. Results land in
   `last_result` (`delivered` / `skipped: …` / `failed: …`).
 - A schedule is a message **to an agent**, never a shell command: creating
   one requires an agent Session (launched as an agent, or one running in it
-  now), and when it comes due with no agent running there (a plain shell,
-  or the agent quit) it is skipped as `skipped: no agent running` — nothing
-  is typed into the shell. The message arrives with a
+  now). When it comes due and nothing can bring an agent back (a plain
+  shell with no resumable agent) it is skipped as `skipped: no agent
+  running` — nothing is ever typed into a shell. The message arrives with a
   `[scheduled message, id:…, <when>]` header line.
   Text starting with `/` (`/loop 5m …`, `/compact`) is a command for the
   agent and is always typed bare, so the slash command still runs.

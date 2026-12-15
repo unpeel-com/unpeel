@@ -64,6 +64,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case notifications
     case computer
     case worktrees
+    /// Scheduled messages to agents in this workspace (`schedules.json`).
+    case schedules
     /// The Features tab (shipped feature toggles plus an Experimental
     /// section). The raw value is the released deep-link/snapshot spelling
     /// from when the tab was called Experimental; never change it.
@@ -147,6 +149,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .notifications: return "Notifications"
         case .computer: return "Computer use"
         case .worktrees: return "Worktrees"
+        case .schedules: return "Schedules"
         case .features: return "Features"
         case .advanced: return "Advanced"
         }
@@ -168,6 +171,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .notifications: return .settingsNotifications
         case .computer: return .settingsComputer
         case .worktrees: return .settingsWorktrees
+        case .schedules: return .clock
         case .features: return .settingsFeatures
         case .advanced: return .settingsAdvanced
         }
@@ -2145,6 +2149,10 @@ struct SettingsContentHost: View {
                     store: store,
                     runtime: store.remoteHostRuntime
                 )
+            } else if selectedTab == .schedules {
+                // A local workspace's schedules are a file on this Mac; the
+                // panel itself says when a remote Host's aren't shown.
+                SchedulesSettingsPanel(store: store)
             } else if selectedTab == .worktrees {
                 // Listing and local-machine git verbs use the scoped
                 // project tree; there is no Host worktree-management verb.
@@ -2194,6 +2202,8 @@ struct SettingsContentHost: View {
             )
         case .worktrees:
             WorktreesSettingsPanel(store: store)
+        case .schedules:
+            SchedulesSettingsPanel(store: store)
         case .advanced:
             AdvancedSettingsPanel(store: store)
         }

@@ -397,38 +397,53 @@ final class UnpeelStore: ObservableObject {
     /// spinner/bell. Deliberately not persisted.
     @Published var activitySidebarVisible = false
 
-    /// What the temporary sidebar list shows: Activity (spinner/bell) or
-    /// the Session schedules (the clock button beside it).
-    enum ActivitySidebarMode { case activity, scheduled }
-    @Published var activitySidebarMode: ActivitySidebarMode = .activity
-
-    /// Session schedules (`schedules.json`, run by the Host worker): the
-    /// project tree's clock badge and schedule menu, and the Activity list's
-    /// Scheduled section. Local only until the Host protocol carries them.
+    /// Session schedules (`schedules.json` in each workspace's home, run by
+    /// that workspace's Host worker): the project tree's clock badge and
+    /// schedule menu, and Settings ▸ Schedules. Schedules are per
+    /// workspace; this Mac's local workspaces are files on disk, a remote
+    /// Host's are not shown here yet.
     lazy var sessionSchedules: SessionSchedulesModel = {
         let model = SessionSchedulesModel()
         model.onChange = { [weak self] in self?.objectWillChange.send() }
         return model
     }()
+    private var loadedScheduleHome: URL?
+
+    /// The selected workspace's home when its schedules file is on this Mac.
+    var scheduleHome: URL? {
+        switch selectedHostScope {
+        case .local: return LaunchConfig.unpeelDir
+        case let .localWorkspace(home, _): return URL(fileURLWithPath: home)
+        default: return nil
+        }
+    }
 
     func refreshSchedules(force: Bool = false) {
-        guard selectedHostScope == .local else { return }
-        sessionSchedules.reload(home: LaunchConfig.unpeelDir, force: force)
+        guard let home = scheduleHome else {
+            loadedScheduleHome = nil
+            return
+        }
+        // A workspace switch must not keep the previous home's list.
+        let switched = loadedScheduleHome != home
+        loadedScheduleHome = home
+        sessionSchedules.reload(home: home, force: force || switched)
     }
 
     var visibleSchedules: [SessionSchedule] {
-        selectedHostScope == .local ? sessionSchedules.schedules : []
+        scheduleHome != nil && loadedScheduleHome == scheduleHome
+            ? sessionSchedules.schedules : []
     }
 
-    /// Every schedule bound to this Session, paused ones included.
+    /// Every schedule bound to this Session (or set up by its agent),
+    /// paused ones included.
     func schedules(forSession sessionID: String) -> [SessionSchedule] {
-        guard selectedHostScope == .local else { return [] }
+        guard scheduleHome != nil, loadedScheduleHome == scheduleHome else { return [] }
         return sessionSchedules.schedules(forSession: sessionID)
     }
 
     func applySchedule(_ edit: SessionSchedulesModel.Edit, _ schedule: SessionSchedule) {
-        guard selectedHostScope == .local else { return }
-        if sessionSchedules.apply(edit, to: schedule.id, home: LaunchConfig.unpeelDir) {
+        guard let home = scheduleHome else { return }
+        if sessionSchedules.apply(edit, to: schedule.id, home: home) {
             announceStateChange("schedules")
         }
     }
@@ -445,18 +460,11 @@ final class UnpeelStore: ObservableObject {
     }
 
     func toggleActivitySidebar() {
-        toggleActivitySidebar(.activity)
-    }
-
-    /// The spinner and the clock each toggle their own list; clicking the
-    /// other one while the sidebar shows a list switches instead of closing.
-    func toggleActivitySidebar(_ mode: ActivitySidebarMode) {
-        if activitySidebarVisible && !sidebarCollapsed && activitySidebarMode == mode {
+        if activitySidebarVisible && !sidebarCollapsed {
             activitySidebarVisible = false
         } else {
             if settingsVisible { closeSettings() }
             if sidebarCollapsed { sidebarCollapsed = false }
-            activitySidebarMode = mode
             activitySidebarVisible = true
         }
     }

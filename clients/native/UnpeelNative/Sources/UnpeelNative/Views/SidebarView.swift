@@ -1738,6 +1738,7 @@ struct ProjectNodeView: View {
                     store.applySchedule(edit, schedule)
                 }
             },
+            onManageSchedules: { store.openSettings(tab: .schedules) },
             onWatchBrowser: store.sessionCanWatchBrowser(session.id)
                 ? { store.openBrowserLive(session.id) }
                 : nil,
@@ -2950,6 +2951,7 @@ struct SessionRowView: View {
     /// is the flyout's range pick: entry count, or 0 for the whole conversation.
     var onCopyTranscript: (String, Int) -> Void = { _, _ in }
     var onSchedule: (SessionSchedulesModel.Edit, SessionSchedule) -> Void = { _, _ in }
+    var onManageSchedules: () -> Void = {}
     /// Opens the Browser Live sheet; nil hides "Watch browser" (not a live
     /// agent Session, or its Host does not advertise `browser.live.read`).
     var onWatchBrowser: (() -> Void)? = nil
@@ -3238,6 +3240,9 @@ struct SessionRowView: View {
         }
         ForEach(schedules) { schedule in
             SessionScheduleMenu(schedule: schedule, onSchedule: onSchedule)
+        }
+        if !schedules.isEmpty {
+            Button("Manage schedules…", action: onManageSchedules)
         }
         Divider()
         // Stop is the non-destructive "clear it out": kill the hosted

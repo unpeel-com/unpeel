@@ -460,6 +460,10 @@ pub enum Decision {
     /// Not due, or due but the Session is busy and the wait isn't over.
     Wait,
     Deliver,
+    /// Due, but the Session is stopped or its agent has quit: resume it
+    /// (Resume / Resume Agent), then deliver once the agent is idle. The
+    /// user set the schedule up, so bringing its agent back is the point.
+    Boot,
     /// Record `reason`, advance; `disable` turns the schedule off.
     Skip { reason: &'static str, disable: bool },
 }
@@ -481,19 +485,11 @@ pub fn decide(schedule: &Schedule, now_ms: u64, target: TargetState) -> Decision
     let overdue = now_ms - next;
     match target {
         TargetState::Removed => unreachable!("handled above"),
-        // Never resume a stopped Session on its own: no surprise actions.
-        TargetState::NotRunning => Decision::Skip {
-            reason: "skipped: session not running",
-            disable: false,
-        },
-        TargetState::NoAgent => Decision::Skip {
-            reason: "skipped: no agent running",
-            disable: false,
-        },
         _ if overdue > CATCH_UP_WINDOW_MS => Decision::Skip {
             reason: "skipped: missed while the Host was off",
             disable: false,
         },
+        TargetState::NotRunning | TargetState::NoAgent => Decision::Boot,
         TargetState::Busy if overdue > BUSY_GIVE_UP_MS => Decision::Skip {
             reason: "skipped: session stayed busy",
             disable: false,
@@ -857,15 +853,10 @@ mod tests {
             decide(&s, at(2 * hour), TargetState::Busy),
             Decision::Skip { reason: "skipped: session stayed busy", .. }
         ));
-        assert!(matches!(
-            decide(&s, at(0), TargetState::NotRunning),
-            Decision::Skip { disable: false, .. }
-        ));
-        // A plain shell (or an agent that quit) never gets typed into.
-        assert!(matches!(
-            decide(&s, at(0), TargetState::NoAgent),
-            Decision::Skip { reason: "skipped: no agent running", disable: false }
-        ));
+        // Stopped, or the agent quit: bring it back first (the runner
+        // resumes, then delivers once idle; a plain shell is never typed into).
+        assert_eq!(decide(&s, at(0), TargetState::NotRunning), Decision::Boot);
+        assert_eq!(decide(&s, at(0), TargetState::NoAgent), Decision::Boot);
         assert!(matches!(
             decide(&s, at(0), TargetState::Removed),
             Decision::Skip { disable: true, .. }

@@ -921,7 +921,7 @@ impl HostRuntime {
             self.sweep_retention(&mut emitted);
             self.sweep_incomplete_uploads();
         }
-        self.schedules.step(&self.model.rows);
+        self.schedules.step(&self.model.rows, self.hook_port);
         self.reconcile_link(&mut emitted);
         self.supervise_streamer(&mut emitted);
         self.supervise_pty_core(&mut emitted);
