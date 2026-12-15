@@ -536,7 +536,7 @@ struct WorkspacesSettingsPanel: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.foreground)
                     Text("Unpeel Link adds workspaces, remote control from your iPhone, and "
-                        + "Unpeel Remote access from anywhere — $59 per seat per year.")
+                        + "Unpeel Remote access from anywhere — $4.99 per seat per month.")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.mutedForeground)
                         .fixedSize(horizontal: false, vertical: true)

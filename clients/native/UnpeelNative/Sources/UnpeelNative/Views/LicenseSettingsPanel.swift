@@ -191,7 +191,7 @@ struct LinkLicenseSections: View {
             SettingsSectionHeader(
                 title: "Get Unpeel Link",
                 description: "Unpeel is free on your Mac; Link is the relay above — "
-                    + "$59 per seat per year, one compatibility seat activates one Host. Paste the key "
+                    + "$4.99 per seat per month, one compatibility seat activates one Host. Paste the key "
                     + "from your purchase email to activate."
             )
         } footer: {
