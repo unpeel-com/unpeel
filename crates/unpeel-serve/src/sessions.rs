@@ -313,6 +313,25 @@ fn derive_status_with_source(
         now,
         menu_attention_detection,
     );
+    let (status, source) = program_or_derived_status(engine, manifest, running, derived);
+    // An agent waiting on a person to take over its browser is blocked on
+    // the user, even though its program reports `working` (it is inside the
+    // request_takeover call). Show it as attention like any other blocker.
+    if running
+        && matches!(status, Status::Busy | Status::Idle)
+        && unpeel_core::browser_live::takeover_request_pending_in(dir)
+    {
+        return (Status::Attention, source);
+    }
+    (status, source)
+}
+
+fn program_or_derived_status(
+    engine: &mut ActivityEngine,
+    manifest: &HostedSessionManifest,
+    running: bool,
+    derived: (Status, StatusSource),
+) -> (Status, StatusSource) {
     match ProgramStatusSummary::speaking(manifest.program_status.as_ref(), running) {
         // A program can keep reporting `working` after its turn ended while
         // it waits on its own background work (Claude Code: "1 shell still
@@ -2980,6 +2999,52 @@ mod tests {
     /// A program's own `OSC 7501` report outranks hooks, the screen tier,
     /// and the menu heuristic while it holds a record; the hook engine keeps
     /// observing underneath and owns the state again once records clear.
+    #[test]
+    fn a_pending_takeover_request_shows_the_session_as_blocked() {
+        let manifest: HostedSessionManifest = serde_json::from_value(serde_json::json!({
+            "session": { "id": "takeover-blocked", "project_id": "p", "label": "T", "command": "" },
+            "cwd": "/tmp", "state": "running", "pid": 123, "exit_code": null,
+            "program_status": { "state": "working", "app": "claude-code" }
+        }))
+        .expect("manifest decodes");
+        let directory = std::env::temp_dir().join(format!("upsb-takeover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let mut engine = ActivityEngine::default();
+        assert_eq!(
+            derive_status_with_source(&mut engine, &manifest, true, &directory, now, true).0,
+            Status::Busy
+        );
+        // The agent is inside request_takeover: blocked on the person.
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        std::fs::write(
+            directory.join("browser-takeover-request.json"),
+            serde_json::json!({ "requestID": "req-1", "reason": "Sign in", "requestedAtUnixMs": at })
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            derive_status_with_source(&mut engine, &manifest, true, &directory, now, true),
+            (Status::Attention, StatusSource::Program)
+        );
+        // An exited Session stays exited.
+        assert_eq!(
+            derive_status_with_source(&mut engine, &manifest, false, &directory, now, true).0,
+            Status::Exited
+        );
+        // Request answered and cleared: back to the program's report.
+        std::fs::remove_file(directory.join("browser-takeover-request.json")).unwrap();
+        assert_eq!(
+            derive_status_with_source(&mut engine, &manifest, true, &directory, now, true).0,
+            Status::Busy
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
     #[test]
     fn program_status_outranks_hooks_and_screen_until_cleared() {
         let manifest_for = |program: serde_json::Value| -> HostedSessionManifest {

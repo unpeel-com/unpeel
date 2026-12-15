@@ -1641,6 +1641,8 @@ fn browser_tool_definition() -> Value {
                 "pixels": { "type": "integer", "description": "scroll: distance in pixels" },
                 "into_view": { "type": "string", "description": "scroll: instead, scroll this ref/selector into view" },
                 "clear": { "type": "boolean", "description": "console: clear the log after reading (default false)" },
+                "reason": { "type": "string", "description": "request_takeover: what the person should do, e.g. \"Sign in, then return control\"" },
+                "wait_seconds": { "type": "integer", "description": "request_takeover: how long to wait, 10-900 (default 300)" },
                 "help_for": { "type": "string", "description": "help: docs for one action only" },
             },
             "required": ["action"],
@@ -4702,6 +4704,32 @@ mod tests {
                 actions.iter().any(|action| action == expected),
                 "missing browser action {expected}"
             );
+        }
+    }
+
+    #[test]
+    fn every_browser_action_parameter_is_declared_on_the_unified_tool() {
+        // The unified `browser` schema is closed (additionalProperties:false),
+        // so a strict client refuses any parameter it does not declare. Every
+        // parameter of the per-action tool an action forwards to must be
+        // listed, or that action is uncallable (request_takeover's `reason`
+        // was missing in 0.8.0 before release).
+        let unified = browser_tool_definition();
+        let declared = unified["inputSchema"]["properties"].as_object().unwrap();
+        let legacy = crate::browser_mcp::tool_definitions();
+        for action in BROWSER_ACTIONS {
+            let name = format!("browser_{action}");
+            let Some(definition) = legacy.iter().find(|d| d["name"] == name.as_str()) else {
+                panic!("browser action {action} has no {name} tool");
+            };
+            if let Some(properties) = definition["inputSchema"]["properties"].as_object() {
+                for parameter in properties.keys() {
+                    assert!(
+                        declared.contains_key(parameter),
+                        "browser action {action}: parameter {parameter} is not declared on the unified tool"
+                    );
+                }
+            }
         }
     }
 

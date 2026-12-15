@@ -314,7 +314,11 @@ Host kinds and every transport carry it).
   POSTs `/mcp/browser-takeover-request` to the worker (one Activity entry and
   a needs-input notification with the reason, through the ordinary
   notification path), and waits until a person takes the lease and returns
-  it. The live views show the reason with a Take over button
+  it. While the request is open the Host publishes the Session as
+  attention (blocked on the user), even over a program's `working` report
+  (`sessions.rs` `derive_status_with_source`). The unified `browser` tool
+  declares `reason` and `wait_seconds` (its schema is closed; a test checks
+  every action's parameters are declared). The live views show the reason with a Take over button
   (`takeoverRequest` in the frame/state replies). The agent is told to
   re-snapshot afterwards; it never asks for passwords in chat. The worker
   notifies only for a request file that exists and is under 60 s old, shows

@@ -878,6 +878,13 @@ fn read_request(session_dir: &Path) -> Option<Value> {
 
 /// The Session's open, fresh takeover request (sanitized), if any. The
 /// worker's notification route reads this instead of trusting a POST body.
+/// Whether the Session whose directory this is has an open, fresh takeover
+/// request: the agent is waiting on a person, so the Host shows the row as
+/// blocked (attention) whatever the program or hooks report.
+pub fn takeover_request_pending_in(session_dir: &Path) -> bool {
+    read_request_record(session_dir).is_some()
+}
+
 pub fn open_takeover_request(session_id: &str) -> Option<TakeoverRequest> {
     if !valid_session_id(session_id) {
         return None;
