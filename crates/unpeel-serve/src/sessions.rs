@@ -1885,9 +1885,7 @@ pub fn mobile_snapshot(
             if let Some(id) = provider_id(&row.command) {
                 obj.insert("providerID".into(), id.into());
             }
-            if let Some(hex) =
-                spinner_hex(row.presentation_command())
-            {
+            if let Some(hex) = spinner_hex(row.presentation_command()) {
                 obj.insert("spinnerColorHex".into(), hex.into());
             }
         }

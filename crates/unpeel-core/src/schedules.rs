@@ -137,7 +137,11 @@ fn version_default() -> u32 {
 impl Timing {
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Timing::Daily { hour, minute, weekdays } => {
+            Timing::Daily {
+                hour,
+                minute,
+                weekdays,
+            } => {
                 if *hour > 23 || *minute > 59 {
                     return Err("daily time must be HH:MM between 00:00 and 23:59".into());
                 }
@@ -163,7 +167,11 @@ impl Timing {
         match self {
             Timing::Interval { minutes } => Some(now_ms + u64::from(*minutes) * 60_000),
             Timing::Once { at_ms } => (*at_ms > now_ms).then_some(*at_ms),
-            Timing::Daily { hour, minute, weekdays } => {
+            Timing::Daily {
+                hour,
+                minute,
+                weekdays,
+            } => {
                 for offset in 0..=8 {
                     let candidate = local_time_on_day(now_ms, offset, *hour, *minute)?;
                     if candidate.at_ms <= now_ms {
@@ -182,7 +190,11 @@ impl Timing {
     /// "once 2026-12-15 09:05".
     pub fn describe(&self) -> String {
         match self {
-            Timing::Daily { hour, minute, weekdays } => {
+            Timing::Daily {
+                hour,
+                minute,
+                weekdays,
+            } => {
                 let time = format!("{hour:02}:{minute:02}");
                 let mut days = weekdays.clone();
                 days.sort_unstable();
@@ -236,7 +248,10 @@ fn local_time_on_day(now_ms: u64, day_offset: i32, hour: u8, minute: u8) -> Opti
         return None;
     }
     let iso_weekday = if tm.tm_wday == 0 { 7 } else { tm.tm_wday as u8 };
-    Some(LocalCandidate { at_ms: seconds as u64 * 1000, iso_weekday })
+    Some(LocalCandidate {
+        at_ms: seconds as u64 * 1000,
+        iso_weekday,
+    })
 }
 
 fn local_tm(at_ms: u64) -> Option<libc::tm> {
@@ -268,7 +283,9 @@ pub fn parse_clock(text: &str) -> Result<(u8, u8), String> {
         .split_once(':')
         .ok_or_else(|| format!("expected HH:MM, got {text:?}"))?;
     let hour: u8 = hour.parse().map_err(|_| format!("bad hour in {text:?}"))?;
-    let minute: u8 = minute.parse().map_err(|_| format!("bad minute in {text:?}"))?;
+    let minute: u8 = minute
+        .parse()
+        .map_err(|_| format!("bad minute in {text:?}"))?;
     if hour > 23 || minute > 59 {
         return Err(format!("{text:?} is not a time of day"));
     }
@@ -352,17 +369,25 @@ impl TimingSpec {
             }
             weekdays.sort_unstable();
             weekdays.dedup();
-            Timing::Daily { hour, minute, weekdays }
+            Timing::Daily {
+                hour,
+                minute,
+                weekdays,
+            }
         } else if let Some(minutes) = self.every_minutes {
             Timing::Interval { minutes }
         } else if let Some(at) = &self.at {
-            Timing::Once { at_ms: parse_local_datetime(at)? }
+            Timing::Once {
+                at_ms: parse_local_datetime(at)?,
+            }
         } else {
             let minutes = self.in_minutes.unwrap_or(0);
             if minutes == 0 {
                 return Err("in_minutes must be at least 1".into());
             }
-            Timing::Once { at_ms: now_ms + u64::from(minutes) * 60_000 }
+            Timing::Once {
+                at_ms: now_ms + u64::from(minutes) * 60_000,
+            }
         };
         timing.validate()?;
         Ok(timing)
@@ -404,7 +429,8 @@ pub fn path() -> PathBuf {
 /// (writes go through `edit`, which keeps them verbatim).
 pub fn load() -> Result<ScheduleFile, String> {
     let mut file = load_at(&path())?;
-    file.schedules.retain(|schedule| schedule.validate().is_ok());
+    file.schedules
+        .retain(|schedule| schedule.validate().is_ok());
     Ok(file)
 }
 
@@ -469,7 +495,11 @@ pub fn rewrite_session_references(old_id: &str, new_id: &str) -> Result<(), Stri
 
 /// `rewrite_session_references` against an explicit path, without
 /// announcing (tests). Returns whether the file changed.
-pub fn rewrite_session_references_at(path: &Path, old_id: &str, new_id: &str) -> Result<bool, String> {
+pub fn rewrite_session_references_at(
+    path: &Path,
+    old_id: &str,
+    new_id: &str,
+) -> Result<bool, String> {
     if old_id.is_empty() || old_id == new_id || !path.exists() {
         return Ok(false);
     }
@@ -508,7 +538,9 @@ pub fn validate_text(text: &str) -> Result<String, String> {
         return Err("schedule text is empty".into());
     }
     if text.len() > MAX_TEXT_BYTES {
-        return Err(format!("schedule text is longer than {MAX_TEXT_BYTES} bytes"));
+        return Err(format!(
+            "schedule text is longer than {MAX_TEXT_BYTES} bytes"
+        ));
     }
     Ok(text.to_string())
 }
@@ -516,7 +548,9 @@ pub fn validate_text(text: &str) -> Result<String, String> {
 /// Validate and append; returns the stored schedule.
 pub fn insert(file: &mut ScheduleFile, new: NewSchedule, now_ms: u64) -> Result<Schedule, String> {
     if file.schedules.len() >= MAX_SCHEDULES {
-        return Err(format!("this workspace already has {MAX_SCHEDULES} schedules"));
+        return Err(format!(
+            "this workspace already has {MAX_SCHEDULES} schedules"
+        ));
     }
     new.timing.validate()?;
     let text = validate_text(&new.text)?;
@@ -571,7 +605,10 @@ pub enum Decision {
     /// Session the user stopped.
     Boot,
     /// Record `reason`, advance; `disable` turns the schedule off.
-    Skip { reason: &'static str, disable: bool },
+    Skip {
+        reason: &'static str,
+        disable: bool,
+    },
 }
 
 /// `creator_may_write`: for a cross-session agent schedule
@@ -588,7 +625,10 @@ pub fn decide(
     }
     // A removed Session can never receive it: turn it off right away.
     if target == TargetState::Removed {
-        return Decision::Skip { reason: "skipped: session removed", disable: true };
+        return Decision::Skip {
+            reason: "skipped: session removed",
+            disable: true,
+        };
     }
     let Some(next) = schedule.next_run_at_ms else {
         return Decision::Wait;
@@ -628,7 +668,13 @@ pub fn decide(
 
 /// Record a run outcome and advance to the next occurrence. A `once`
 /// schedule (no next) turns itself off.
-pub fn record_outcome(schedule: &mut Schedule, now_ms: u64, result: &str, delivered: bool, disable: bool) {
+pub fn record_outcome(
+    schedule: &mut Schedule,
+    now_ms: u64,
+    result: &str,
+    delivered: bool,
+    disable: bool,
+) {
     if delivered {
         schedule.last_run_at_ms = Some(now_ms);
     }
@@ -701,9 +747,7 @@ pub fn deliver(schedule: &Schedule) -> Result<(), String> {
 pub fn runtime_is_agent(runtime_id: &str) -> bool {
     crate::runtime_catalog::builtin_runtime_catalog()
         .by_id(runtime_id)
-        .is_some_and(|runtime| {
-            runtime.display.kind == crate::runtime_catalog::RuntimeKind::Agent
-        })
+        .is_some_and(|runtime| runtime.display.kind == crate::runtime_catalog::RuntimeKind::Agent)
 }
 
 /// Schedules message an agent, so the target must be an agent Session:
@@ -712,8 +756,8 @@ pub fn runtime_is_agent(runtime_id: &str) -> bool {
 pub fn require_agent_session(session_id: &str) -> Result<(), String> {
     let manifest = crate::session_host::load_manifest(session_id)
         .ok_or_else(|| "unknown session".to_string())?;
-    let running_agent = crate::session_host::active_runtime_id(&manifest)
-        .is_some_and(runtime_is_agent);
+    let running_agent =
+        crate::session_host::active_runtime_id(&manifest).is_some_and(runtime_is_agent);
     let launched_agent = manifest
         .session
         .command
@@ -724,9 +768,7 @@ pub fn require_agent_session(session_id: &str) -> Result<(), String> {
             crate::runtime_catalog::builtin_runtime_catalog()
                 .by_command_alias_for_current_platform(alias)
         })
-        .is_some_and(|runtime| {
-            runtime.display.kind == crate::runtime_catalog::RuntimeKind::Agent
-        });
+        .is_some_and(|runtime| runtime.display.kind == crate::runtime_catalog::RuntimeKind::Agent);
     if running_agent || launched_agent {
         Ok(())
     } else {
@@ -963,19 +1005,53 @@ mod tests {
     #[test]
     fn daily_next_run_is_the_next_local_occurrence_on_an_allowed_day() {
         let now = parse_local_datetime("2026-12-14 10:00").unwrap(); // a Monday
-        let daily = Timing::Daily { hour: 9, minute: 5, weekdays: vec![] };
-        assert_eq!(format_local(daily.next_after(now).unwrap()), "2026-12-15 09:05");
-        let later_today = Timing::Daily { hour: 18, minute: 30, weekdays: vec![] };
-        assert_eq!(format_local(later_today.next_after(now).unwrap()), "2026-12-14 18:30");
-        let weekend = Timing::Daily { hour: 9, minute: 0, weekdays: vec![6, 7] };
-        assert_eq!(format_local(weekend.next_after(now).unwrap()), "2026-12-19 09:00");
+        let daily = Timing::Daily {
+            hour: 9,
+            minute: 5,
+            weekdays: vec![],
+        };
+        assert_eq!(
+            format_local(daily.next_after(now).unwrap()),
+            "2026-12-15 09:05"
+        );
+        let later_today = Timing::Daily {
+            hour: 18,
+            minute: 30,
+            weekdays: vec![],
+        };
+        assert_eq!(
+            format_local(later_today.next_after(now).unwrap()),
+            "2026-12-14 18:30"
+        );
+        let weekend = Timing::Daily {
+            hour: 9,
+            minute: 0,
+            weekdays: vec![6, 7],
+        };
+        assert_eq!(
+            format_local(weekend.next_after(now).unwrap()),
+            "2026-12-19 09:00"
+        );
     }
 
     #[test]
     fn describe_reads_naturally() {
-        assert_eq!(Timing::Daily { hour: 9, minute: 5, weekdays: vec![] }.describe(), "daily 09:05");
         assert_eq!(
-            Timing::Daily { hour: 9, minute: 5, weekdays: vec![5, 1, 2, 3, 4] }.describe(),
+            Timing::Daily {
+                hour: 9,
+                minute: 5,
+                weekdays: vec![]
+            }
+            .describe(),
+            "daily 09:05"
+        );
+        assert_eq!(
+            Timing::Daily {
+                hour: 9,
+                minute: 5,
+                weekdays: vec![5, 1, 2, 3, 4]
+            }
+            .describe(),
             "Mon–Fri 09:05"
         );
         assert_eq!(Timing::Interval { minutes: 120 }.describe(), "every 2 h");
@@ -985,7 +1061,13 @@ mod tests {
     #[test]
     fn validation_rejects_tiny_intervals_bad_days_and_past_once() {
         assert!(Timing::Interval { minutes: 1 }.validate().is_err());
-        assert!(Timing::Daily { hour: 9, minute: 0, weekdays: vec![0] }.validate().is_err());
+        assert!(Timing::Daily {
+            hour: 9,
+            minute: 0,
+            weekdays: vec![0]
+        }
+        .validate()
+        .is_err());
         let mut file = ScheduleFile::default();
         let past = NewSchedule {
             session_id: "s".into(),
@@ -1008,17 +1090,35 @@ mod tests {
         let hour = 60 * 60 * 1000;
         let s = schedule(Timing::Interval { minutes: 60 }, 10 * hour);
         let at = |offset: u64| 10 * hour + offset;
-        assert_eq!(decide(&s, 10 * hour - 1, TargetState::Ready, true), Decision::Wait);
-        assert_eq!(decide(&s, at(0), TargetState::Ready, true), Decision::Deliver);
-        assert_eq!(decide(&s, at(5_000), TargetState::Busy, true), Decision::Wait);
+        assert_eq!(
+            decide(&s, 10 * hour - 1, TargetState::Ready, true),
+            Decision::Wait
+        );
+        assert_eq!(
+            decide(&s, at(0), TargetState::Ready, true),
+            Decision::Deliver
+        );
+        assert_eq!(
+            decide(&s, at(5_000), TargetState::Busy, true),
+            Decision::Wait
+        );
         assert!(matches!(
             decide(&s, at(2 * hour), TargetState::Busy, true),
-            Decision::Skip { reason: "skipped: session stayed busy", .. }
+            Decision::Skip {
+                reason: "skipped: session stayed busy",
+                ..
+            }
         ));
         // Stopped, or the agent quit: bring it back first (the runner
         // resumes, then delivers once idle; a plain shell is never typed into).
-        assert_eq!(decide(&s, at(0), TargetState::NotRunning, true), Decision::Boot);
-        assert_eq!(decide(&s, at(0), TargetState::NoAgent, true), Decision::Boot);
+        assert_eq!(
+            decide(&s, at(0), TargetState::NotRunning, true),
+            Decision::Boot
+        );
+        assert_eq!(
+            decide(&s, at(0), TargetState::NoAgent, true),
+            Decision::Boot
+        );
         assert!(matches!(
             decide(&s, at(0), TargetState::Removed, true),
             Decision::Skip { disable: true, .. }
@@ -1031,13 +1131,22 @@ mod tests {
         // Host was off for a day: skip rather than deliver something stale.
         assert!(matches!(
             decide(&s, at(24 * hour), TargetState::Ready, true),
-            Decision::Skip { reason: "skipped: missed while the Host was off", .. }
+            Decision::Skip {
+                reason: "skipped: missed while the Host was off",
+                ..
+            }
         ));
         // ...but a short outage catches up once.
-        assert_eq!(decide(&s, at(2 * hour), TargetState::Ready, true), Decision::Deliver);
+        assert_eq!(
+            decide(&s, at(2 * hour), TargetState::Ready, true),
+            Decision::Deliver
+        );
         let mut off = s.clone();
         off.enabled = false;
-        assert_eq!(decide(&off, at(0), TargetState::Ready, true), Decision::Wait);
+        assert_eq!(
+            decide(&off, at(0), TargetState::Ready, true),
+            Decision::Wait
+        );
     }
 
     #[test]
@@ -1082,16 +1191,25 @@ mod tests {
     #[test]
     fn only_user_schedules_resume_a_stopped_session() {
         let s = schedule(Timing::Interval { minutes: 60 }, 1_000);
-        assert_eq!(decide(&s, 1_000, TargetState::NotRunning, true), Decision::Boot);
+        assert_eq!(
+            decide(&s, 1_000, TargetState::NotRunning, true),
+            Decision::Boot
+        );
         let mut own = s.clone();
         own.created_by = "session:s".into();
         assert_eq!(
             decide(&own, 1_000, TargetState::NotRunning, true),
-            Decision::Skip { reason: "skipped: session stopped", disable: false }
+            Decision::Skip {
+                reason: "skipped: session stopped",
+                disable: false
+            }
         );
         assert_eq!(
             decide(&own, 1_000, TargetState::NoAgent, true),
-            Decision::Skip { reason: "skipped: no agent running", disable: false }
+            Decision::Skip {
+                reason: "skipped: no agent running",
+                disable: false
+            }
         );
         // Unknown provenance fails closed too.
         let mut legacy = s.clone();
@@ -1101,7 +1219,10 @@ mod tests {
             Decision::Skip { disable: false, .. }
         ));
         // A running, idle agent still gets its own reminder.
-        assert_eq!(decide(&own, 1_000, TargetState::Ready, true), Decision::Deliver);
+        assert_eq!(
+            decide(&own, 1_000, TargetState::Ready, true),
+            Decision::Deliver
+        );
     }
 
     #[test]
@@ -1111,9 +1232,15 @@ mod tests {
         assert!(s.is_cross_session());
         assert_eq!(
             decide(&s, 1_000, TargetState::Ready, false),
-            Decision::Skip { reason: "skipped: write access revoked", disable: false }
+            Decision::Skip {
+                reason: "skipped: write access revoked",
+                disable: false
+            }
         );
-        assert_eq!(decide(&s, 1_000, TargetState::Ready, true), Decision::Deliver);
+        assert_eq!(
+            decide(&s, 1_000, TargetState::Ready, true),
+            Decision::Deliver
+        );
         // Not due: nothing to record.
         assert_eq!(decide(&s, 999, TargetState::Ready, false), Decision::Wait);
     }
@@ -1153,7 +1280,11 @@ mod tests {
 
     #[test]
     fn describe_never_panics_on_hand_edited_weekdays() {
-        let odd = Timing::Daily { hour: 9, minute: 0, weekdays: vec![0, 8, 2] };
+        let odd = Timing::Daily {
+            hour: 9,
+            minute: 0,
+            weekdays: vec![0, 8, 2],
+        };
         assert_eq!(odd.describe(), "?,Tue,? 09:00");
     }
 
@@ -1169,7 +1300,8 @@ mod tests {
             {"id":"ok","session_id":"s","text":"t","timing":{"kind":"interval","minutes":10}}]}"#;
         std::fs::write(&path, raw).unwrap();
         let mut view = load_at(&path).unwrap();
-        view.schedules.retain(|schedule| schedule.validate().is_ok());
+        view.schedules
+            .retain(|schedule| schedule.validate().is_ok());
         let ids: Vec<&str> = view.schedules.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["ok"]);
         // Loading never rewrote the file.

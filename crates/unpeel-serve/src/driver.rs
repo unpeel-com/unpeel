@@ -686,8 +686,7 @@ impl HostRuntime {
         let approvals = Arc::new(ApprovalHub::default());
         let pairing = Arc::new(PairingWindow::default());
         let presence = Arc::new(crate::presence::PresenceHub::new(&home));
-        let HookListener { port, events } =
-            crate::hook_listener::start(Arc::clone(&approvals))?;
+        let HookListener { port, events } = crate::hook_listener::start(Arc::clone(&approvals))?;
         unpeel_core::session_ops::set_own_listener_port(port);
         let computer = ComputerAdapter::default();
         let (local_control_tx, local_controls) = mpsc::channel();
@@ -1842,7 +1841,13 @@ impl HostRuntime {
     /// browser: one Activity entry plus the ordinary needs-input
     /// notification (suppressed for devices already viewing the Session).
     fn announce_browser_takeover_request(&mut self, session_id: &str, reason: &str) {
-        let Some(row) = self.model.rows.iter().find(|row| row.id == session_id).cloned() else {
+        let Some(row) = self
+            .model
+            .rows
+            .iter()
+            .find(|row| row.id == session_id)
+            .cloned()
+        else {
             return;
         };
         let now = now_ms();

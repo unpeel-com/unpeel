@@ -229,9 +229,11 @@ fn open_profile_for_sign_in(root: &str, url: &str) -> Result<(), String> {
     }
     let mut options = load_options();
     if !options.settings.allowed_domains.trim().is_empty() {
-        return Err("Site rules are on, so agents get a fresh browser that restores saved \
+        return Err(
+            "Site rules are on, so agents get a fresh browser that restores saved \
 logins instead of this profile. Sign in by taking over the agent's browser."
-            .into());
+                .into(),
+        );
     }
     let binary = resolve_engine_binary()?;
     let scope = scope_for_root(root);
@@ -246,13 +248,20 @@ logins instead of this profile. Sign in by taking over the agent's browser."
     clear_stale_engine_state(&format!("project-{}", scope.key), Some(&scope.profile_dir));
     let was_running = live_engine_daemon_pid(&scope.owner_session_key).is_some();
     if was_running && !options.settings.headed {
-        return Err("This profile's browser is running hidden (Show browser window is off). \
+        return Err(
+            "This profile's browser is running hidden (Show browser window is off). \
 Turn the window on, or sign in by taking over the agent's browser."
-            .into());
+                .into(),
+        );
     }
     // Signing in needs a window, whatever the hidden-window setting says.
     options.settings.headed = true;
-    exec_project_owner(&binary, &scope, &options, &["tab".into(), "new".into(), url.into()])?;
+    exec_project_owner(
+        &binary,
+        &scope,
+        &options,
+        &["tab".into(), "new".into(), url.into()],
+    )?;
     if !was_running {
         let _ = exec_project_owner(
             &binary,
@@ -458,7 +467,9 @@ fn quiet_stream_if_unwatched(session_id: &str) {
     if live_daemon_pid(session_id).is_none() || crate::browser_live::being_watched(session_id) {
         return;
     }
-    let Ok(binary) = resolve_engine_binary() else { return };
+    let Ok(binary) = resolve_engine_binary() else {
+        return;
+    };
     let result = exec_engine_with(
         &binary,
         session_id,
@@ -2357,9 +2368,11 @@ fn tool_request_takeover(args: &Value) -> Result<String, String> {
         .unwrap_or(TAKEOVER_WAIT_DEFAULT_SECS)
         .clamp(10, TAKEOVER_WAIT_MAX_SECS);
     if live_daemon_pid(&session_id).is_none() {
-        return Err("No browser is open for this session. Open the page that needs a person \
+        return Err(
+            "No browser is open for this session. Open the page that needs a person \
 first (browser_open), then request a takeover."
-            .into());
+                .into(),
+        );
     }
     let request_id = crate::browser_live::write_takeover_request(&session_id, &reason)
         .map_err(|error| format!("Could not record the takeover request: {error}"))?;
@@ -2599,11 +2612,11 @@ with the user's personal browser or another project.",
                     .unwrap_or_else(|| keeps_browsing_data(&options.settings.profile_mode)) =>
             {
                 lines.push(
-                "browsing data: kept per project as a cookie jar while site access rules are \
+                    "browsing data: kept per project as a cookie jar while site access rules are \
 set. Each session gets a fresh browser (the engine cannot combine site rules with a \
 persistent profile), but logins for allowed sites are saved after each action and restored \
 when the browser starts; cookies only, local storage is not kept."
-                    .into(),
+                        .into(),
                 )
             }
             (Ok(None), None) => lines.push(
@@ -2778,19 +2791,19 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "browser_request_takeover",
             "description": "Ask the person to take over this session's browser when a step needs \
-a human: signing in, 2FA, a CAPTCHA, a payment, or anything you must not do yourself. Never ask \
-for passwords or codes in the conversation; request a takeover instead. The person is notified \
-and sees your reason in the live browser view on their phone or Mac. This call waits until they \
-take control and return it (or wait_seconds pass). While they have control every other browser \
-tool is refused, reads included (snapshot, get, screenshot, console, wait): you cannot see the \
-page, or what they type, until they return it. Afterwards, take a fresh snapshot.",
+        a human: signing in, 2FA, a CAPTCHA, a payment, or anything you must not do yourself. Never ask \
+        for passwords or codes in the conversation; request a takeover instead. The person is notified \
+        and sees your reason in the live browser view on their phone or Mac. This call waits until they \
+        take control and return it (or wait_seconds pass). While they have control every other browser \
+        tool is refused, reads included (snapshot, get, screenshot, console, wait): you cannot see the \
+        page, or what they type, until they return it. Afterwards, take a fresh snapshot.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "reason": {
                         "type": "string",
                         "description": "What the person should do, e.g. \"Sign in to GitHub, then \
-return control\". Shown in their notification and live view.",
+        return control\". Shown in their notification and live view.",
                     },
                     "wait_seconds": {
                         "type": "integer",
@@ -2965,7 +2978,12 @@ mod tests {
             let allowed = matches!(name, "browser_request_takeover" | "browser_context");
             assert_eq!(blocked_during_takeover(name), !allowed, "{name}");
         }
-        for read in ["browser_get", "browser_snapshot", "browser_screenshot", "browser_console"] {
+        for read in [
+            "browser_get",
+            "browser_snapshot",
+            "browser_screenshot",
+            "browser_console",
+        ] {
             assert!(blocked_during_takeover(read), "{read}");
         }
         // A tool added later is blocked unless deliberately allowed.

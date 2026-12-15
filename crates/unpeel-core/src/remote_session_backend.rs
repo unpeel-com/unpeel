@@ -1547,10 +1547,7 @@ impl RemoteSessionBackend {
                 // never looks like a lost connection.
                 let ceiling = (self.inner.bootstrap_timeout.as_millis() * 6 / 10)
                     .min(u128::from(u32::MAX)) as u64;
-                let wait = value("wait_ms")
-                    .parse::<u64>()
-                    .unwrap_or(0)
-                    .min(ceiling);
+                let wait = value("wait_ms").parse::<u64>().unwrap_or(0).min(ceiling);
                 let mut query = vec![
                     ("session_id", value("session_id")),
                     ("after_seq", value("after_seq")),
@@ -1565,9 +1562,7 @@ impl RemoteSessionBackend {
                 self.browser_live_read("/mobile/browser-live/frame", query)
             }
             "browserTakeover" => self.browser_live_effect("/mobile/browser-takeover", bytes),
-            "browserTakeoverEnd" => {
-                self.browser_live_effect("/mobile/browser-takeover-end", bytes)
-            }
+            "browserTakeoverEnd" => self.browser_live_effect("/mobile/browser-takeover-end", bytes),
             "browserLiveInput" => self.browser_live_effect("/mobile/browser-live/input", bytes),
             _ => return None,
         };
@@ -2252,7 +2247,10 @@ impl RemoteSessionBackend {
                 ));
             }
             if patch.enabled.is_some() && patch.preset_id.is_none() {
-                return Err(invalid_effect_input(OPERATION, "enabled requires a preset id"));
+                return Err(invalid_effect_input(
+                    OPERATION,
+                    "enabled requires a preset id",
+                ));
             }
             if !patch.removed && patch.preset_id.is_some() && patch.edits_nothing() {
                 return Err(invalid_effect_input(OPERATION, "patch is empty"));
@@ -2486,7 +2484,6 @@ impl RemoteSessionBackend {
             INTEGRATION_INSTALL_EFFECT_TIMEOUT,
         )
     }
-
 
     /// Create a Session on the Host (`session.create`). Session creation is
     /// user-initiated from Controller UI; this method is that path. Exactly
@@ -7296,7 +7293,11 @@ mod tests {
         add_bootstrap(
             &connection,
             generation,
-            bootstrap_json(Some("host-1"), HOST_PROTOCOL_MAJOR, Some(&[BOOTSTRAP_CAPABILITY])),
+            bootstrap_json(
+                Some("host-1"),
+                HOST_PROTOCOL_MAJOR,
+                Some(&[BOOTSTRAP_CAPABILITY]),
+            ),
         );
         let backend = RemoteSessionBackend::new(connection.clone());
         backend.bootstrap().unwrap();
@@ -7305,7 +7306,11 @@ mod tests {
             .resource_request("browserLiveFrame", &params, Vec::new())
             .is_err());
         assert!(backend
-            .resource_request("browserTakeover", &params, br#"{"sessionID":"s1"}"#.to_vec())
+            .resource_request(
+                "browserTakeover",
+                &params,
+                br#"{"sessionID":"s1"}"#.to_vec()
+            )
             .is_err());
         assert_eq!(connection.calls().len(), 1);
 
@@ -7317,7 +7322,11 @@ mod tests {
             bootstrap_json(
                 Some("host-1"),
                 HOST_PROTOCOL_MAJOR,
-                Some(&[BOOTSTRAP_CAPABILITY, "browser.live.read", "browser.takeover"]),
+                Some(&[
+                    BOOTSTRAP_CAPABILITY,
+                    "browser.live.read",
+                    "browser.takeover",
+                ]),
             ),
         );
         // The long-poll wait is clamped inside the backend's read deadline.
@@ -7327,7 +7336,11 @@ mod tests {
             ("wait_ms".to_owned(), "6000".to_owned()),
         ];
         connection.push(reply_step(
-            expected_read(generation, "/mobile/browser-live/frame", frame_query.clone()),
+            expected_read(
+                generation,
+                "/mobile/browser-live/frame",
+                frame_query.clone(),
+            ),
             generation,
             200,
             br#"{"sessionID":"s1","seq":5,"jpegBase64":"/9j/","width":10,"height":10}"#.to_vec(),
@@ -7345,7 +7358,8 @@ mod tests {
             409,
             br#"{"error":"another Controller has control","code":"control_held"}"#.to_vec(),
         ));
-        let input = json!({"sessionID":"s1","leaseID":"l1","events":[{"kind":"text","value":"hi"}]});
+        let input =
+            json!({"sessionID":"s1","leaseID":"l1","events":[{"kind":"text","value":"hi"}]});
         connection.push(reply_step(
             expected_effect(generation, "/mobile/browser-live/input", input.clone()),
             generation,
@@ -7375,13 +7389,21 @@ mod tests {
         assert_eq!(closed["hostStatus"], 410);
         let held: Value = serde_json::from_slice(
             &backend
-                .resource_request("browserTakeover", &params, serde_json::to_vec(&take).unwrap())
+                .resource_request(
+                    "browserTakeover",
+                    &params,
+                    serde_json::to_vec(&take).unwrap(),
+                )
                 .unwrap(),
         )
         .unwrap();
         assert_eq!(held["hostStatus"], 409);
         assert!(backend
-            .resource_request("browserLiveInput", &params, serde_json::to_vec(&input).unwrap())
+            .resource_request(
+                "browserLiveInput",
+                &params,
+                serde_json::to_vec(&input).unwrap()
+            )
             .is_ok());
         // A non-object body never leaves the Controller.
         assert!(backend

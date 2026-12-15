@@ -3083,9 +3083,11 @@ fn invalid_schedule_session_id(session_id: &str) -> String {
 /// (never executed); refuse it up front so the agent knows.
 fn reject_cross_session_slash_command(text: &str) -> Result<(), String> {
     if crate::schedules::is_slash_command(text) {
-        return Err("A scheduled slash command can only target your own session: in another \
+        return Err(
+            "A scheduled slash command can only target your own session: in another \
 session it would arrive as plain text, not run as a command."
-            .into());
+                .into(),
+        );
     }
     Ok(())
 }
@@ -3127,7 +3129,11 @@ fn tool_schedule_message(args: &Value) -> Result<String, String> {
             Some(text) => Some(crate::schedules::validate_text(text)?),
             None => None,
         };
-        let timing = if spec.is_empty() { None } else { Some(spec.resolve(now)?) };
+        let timing = if spec.is_empty() {
+            None
+        } else {
+            Some(spec.resolve(now)?)
+        };
         let enabled = args.get("enabled").and_then(Value::as_bool);
         // Preflight outside the lock (an approval prompt can block for
         // minutes): an edit that changes what or when this agent's schedule
@@ -3139,9 +3145,11 @@ fn tool_schedule_message(args: &Value) -> Result<String, String> {
             .find(|schedule| schedule.id == schedule_id)
             .ok_or_else(|| format!("No schedule '{schedule_id}'. Use action 'schedules'."))?;
         if !caller_may_manage_schedule(&caller_id, &current) {
-            return Err("That schedule belongs to the user: this session neither is its \
+            return Err(
+                "That schedule belongs to the user: this session neither is its \
 target nor created it."
-                .into());
+                    .into(),
+            );
         }
         let only_pauses = text.is_none() && timing.is_none() && enabled != Some(true);
         if current.session_id != caller_id && !only_pauses {
@@ -3163,9 +3171,11 @@ target nor created it."
             if !caller_may_manage_schedule(&caller_id, schedule)
                 || schedule.session_id != current.session_id
             {
-                return Err("That schedule changed while it was being edited; list schedules \
+                return Err(
+                    "That schedule changed while it was being edited; list schedules \
 and try again."
-                    .into());
+                        .into(),
+                );
             }
             if let Some(text) = text {
                 // The target agent rewriting a schedule another agent left
@@ -3260,9 +3270,11 @@ fn tool_remove_schedule(args: &Value) -> Result<String, String> {
             .position(|schedule| schedule.id == schedule_id)
             .ok_or_else(|| format!("No schedule '{schedule_id}'. Use action 'schedules'."))?;
         if !caller_may_manage_schedule(&caller_id, &file.schedules[index]) {
-            return Err("That schedule belongs to the user: this session neither is its \
+            return Err(
+                "That schedule belongs to the user: this session neither is its \
 target nor created it."
-                .into());
+                    .into(),
+            );
         }
         file.schedules.remove(index);
         Ok(())

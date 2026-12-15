@@ -109,12 +109,17 @@ impl Env {
 
 pub(crate) fn route_in(env: &Env, request: &ControllerRequest) -> Option<ControllerResponse> {
     let result = match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/mobile/browser-live/state") => query_session(request).and_then(|id| state(env, &id)),
+        ("GET", "/mobile/browser-live/state") => {
+            query_session(request).and_then(|id| state(env, &id))
+        }
         ("GET", "/mobile/browser-live/frame") => query_session(request).and_then(|id| {
             let after = request
                 .query
                 .get("after_seq")
-                .map(|raw| raw.parse::<u64>().map_err(|_| fail(400, "invalid after_seq")))
+                .map(|raw| {
+                    raw.parse::<u64>()
+                        .map_err(|_| fail(400, "invalid after_seq"))
+                })
                 .transpose()?
                 .unwrap_or(0);
             let wait_ms = request
@@ -131,7 +136,10 @@ pub(crate) fn route_in(env: &Env, request: &ControllerRequest) -> Option<Control
                 Some("compact") => true,
                 Some("full") => false,
                 Some(_) => return Err(fail(400, "profile must be compact or full")),
-                None => request.id.as_deref().is_some_and(|id| id.starts_with("relay:")),
+                None => request
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("relay:")),
             };
             frame(env, &id, after, Duration::from_millis(wait_ms), compact)
         }),
@@ -267,7 +275,10 @@ fn frame(
         .changed
         .wait_timeout_while(shared, wait, |state| {
             state.closed.is_none()
-                && state.latest.as_ref().is_none_or(|frame| frame.seq <= after_seq)
+                && state
+                    .latest
+                    .as_ref()
+                    .is_none_or(|frame| frame.seq <= after_seq)
                 && Instant::now() < deadline
         })
         .unwrap_or_else(|p| p.into_inner());
@@ -373,7 +384,11 @@ fn begin_takeover(
 ) -> Result<Value, Failure> {
     require_session(env, session_id)?;
     if engine_stream_port(env, session_id).is_none() {
-        return Err(fail_code(409, "no_browser", "this Session has no live browser"));
+        return Err(fail_code(
+            409,
+            "no_browser",
+            "this Session has no live browser",
+        ));
     }
     let holder = principal_key(principal);
     let _guard = lease_lock();
@@ -453,7 +468,11 @@ fn input(
         // frame on the socket: retire this connection.
         viewer.close("the browser connection failed");
         drop_viewer(session_id, &viewer);
-        return Err(fail_code(410, "browser_closed", "the browser connection closed"));
+        return Err(fail_code(
+            410,
+            "browser_closed",
+            "the browser connection closed",
+        ));
     }
     Ok(json!({ "accepted": events.len() }))
 }
@@ -523,7 +542,11 @@ pub(crate) fn translate_event(event: &Value) -> Result<Vec<Value>, String> {
                 Some(_) => return Err("unknown pointer button".into()),
             };
             let clicks = if matches!(action, "down" | "up") {
-                event.get("clicks").and_then(Value::as_u64).unwrap_or(1).clamp(1, 3)
+                event
+                    .get("clicks")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1)
+                    .clamp(1, 3)
             } else {
                 0
             };
@@ -791,11 +814,7 @@ pub(crate) fn sanitize_page_url(raw: &str) -> Option<String> {
             let rest = &cleaned[authority_start..];
             let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
             match rest[..authority_end].rfind('@') {
-                Some(at) => format!(
-                    "{}{}",
-                    &cleaned[..authority_start],
-                    &rest[at + 1..]
-                ),
+                Some(at) => format!("{}{}", &cleaned[..authority_start], &rest[at + 1..]),
                 None => cleaned,
             }
         }
@@ -870,7 +889,10 @@ pub fn open_takeover_request(session_id: &str) -> Option<TakeoverRequest> {
 /// Returns the request id, which `clear_takeover_request` needs.
 pub fn write_takeover_request(session_id: &str, reason: &str) -> io::Result<String> {
     if !valid_session_id(session_id) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid session id"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid session id",
+        ));
     }
     let dir = crate::session_host::session_dir(session_id);
     let request_id = uuid::Uuid::new_v4().to_string();
@@ -895,8 +917,8 @@ pub fn clear_takeover_request(session_id: &str, request_id: &str) {
         return;
     }
     let dir = crate::session_host::session_dir(session_id);
-    let current = read_request(&dir)
-        .and_then(|value| value.get("requestID")?.as_str().map(str::to_owned));
+    let current =
+        read_request(&dir).and_then(|value| value.get("requestID")?.as_str().map(str::to_owned));
     if current.as_deref() == Some(request_id) || current.is_none() {
         let _ = std::fs::remove_file(dir.join(REQUEST_FILE));
     }
@@ -1184,7 +1206,10 @@ fn hub_viewer(session_id: &str) -> Option<Arc<Viewer>> {
 
 fn drop_viewer(session_id: &str, viewer: &Arc<Viewer>) {
     let mut hub = hub().lock().unwrap_or_else(|p| p.into_inner());
-    if hub.get(session_id).is_some_and(|current| Arc::ptr_eq(current, viewer)) {
+    if hub
+        .get(session_id)
+        .is_some_and(|current| Arc::ptr_eq(current, viewer))
+    {
         hub.remove(session_id);
     }
 }
@@ -1227,7 +1252,13 @@ fn ensure_viewer(env: &Env, session_id: &str) -> Result<Arc<Viewer>, Failure> {
                 thread::sleep(Duration::from_millis(50));
             }
         }
-        None => return Err(fail_code(409, "no_browser", "this Session has no live browser")),
+        None => {
+            return Err(fail_code(
+                409,
+                "no_browser",
+                "this Session has no live browser",
+            ))
+        }
     };
     if let Some(existing) = current_viewer(session_id, port) {
         return Ok(existing);
@@ -1255,9 +1286,8 @@ fn ensure_viewer(env: &Env, session_id: &str) -> Result<Arc<Viewer>, Failure> {
     let reader = stream
         .try_clone()
         .map_err(|_| fail(500, "browser stream setup failed"))?;
-    let viewer = Arc::new(
-        Viewer::new(port, stream).map_err(|_| fail(500, "browser stream setup failed"))?,
-    );
+    let viewer =
+        Arc::new(Viewer::new(port, stream).map_err(|_| fail(500, "browser stream setup failed"))?);
     {
         let mut hub = hub().lock().unwrap_or_else(|p| p.into_inner());
         if let Some(existing) = hub.get(session_id) {
@@ -1288,7 +1318,8 @@ fn ensure_viewer(env: &Env, session_id: &str) -> Result<Arc<Viewer>, Failure> {
             if pump_viewer.closed_reason().as_deref() == Some("idle")
                 && hub_viewer(&pump_session).is_none()
             {
-                let _ = std::fs::remove_file(pump_env.session_dir(&pump_session).join(VIEWING_MARKER));
+                let _ =
+                    std::fs::remove_file(pump_env.session_dir(&pump_session).join(VIEWING_MARKER));
                 set_stream(&pump_env, &pump_session, false);
             }
         })
@@ -1310,8 +1341,8 @@ fn pump(viewer: &Arc<Viewer>, mut reader: TcpStream, lease_path: &Path) {
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
-                let leased = read_lease_at(lease_path)
-                    .is_some_and(|lease| lease.expires_at_ms > unix_ms());
+                let leased =
+                    read_lease_at(lease_path).is_some_and(|lease| lease.expires_at_ms > unix_ms());
                 if viewer.idle_for() > VIEWER_IDLE && !leased {
                     viewer.close("idle");
                     return;
@@ -1450,14 +1481,20 @@ fn connect_engine(port: u16) -> io::Result<TcpStream> {
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
         if head.len() > 8 * 1024 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "oversized handshake"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "oversized handshake",
+            ));
         }
         stream.read_exact(&mut byte)?;
         head.push(byte[0]);
     }
     let head = String::from_utf8_lossy(&head);
     if !head.starts_with("HTTP/1.1 101") {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "upgrade refused"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "upgrade refused",
+        ));
     }
     let expected = {
         use sha1::Digest as _;
@@ -1490,7 +1527,9 @@ fn write_client_frame(stream: &mut impl Write, opcode: u8, payload: &[u8]) -> io
         frame.push(0x80 | 127);
         frame.extend_from_slice(&(len as u64).to_be_bytes());
     }
-    let mask: [u8; 4] = uuid::Uuid::new_v4().as_bytes()[..4].try_into().unwrap_or([7, 3, 1, 9]);
+    let mask: [u8; 4] = uuid::Uuid::new_v4().as_bytes()[..4]
+        .try_into()
+        .unwrap_or([7, 3, 1, 9]);
     frame.extend_from_slice(&mask);
     frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
     stream.write_all(&frame)
@@ -1536,7 +1575,10 @@ fn read_server_frame(stream: &mut TcpStream) -> io::Result<ServerMessage> {
             len = u64::from_be_bytes(ext);
         }
         if len as usize > MAX_ENGINE_MESSAGE || message.len() + len as usize > MAX_ENGINE_MESSAGE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "message too large"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "message too large",
+            ));
         }
         let mut mask = [0u8; 4];
         if masked {
@@ -1581,7 +1623,9 @@ fn read_fully(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<()> {
             Err(error)
                 if matches!(
                     error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
                 ) && started.elapsed() < Duration::from_secs(30) => {}
             Err(error) => return Err(error),
         }

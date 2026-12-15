@@ -155,9 +155,16 @@ mod tests {
     fn compacts_a_large_frame_to_fit_the_limits() {
         let original = sample_jpeg(1920, 1080);
         let compact = compact_base64(&original).expect("compact");
-        assert!(compact.len() < original.len(), "{} !< {}", compact.len(), original.len());
+        assert!(
+            compact.len() < original.len(),
+            "{} !< {}",
+            compact.len(),
+            original.len()
+        );
         assert!(compact.len() <= MAX_BASE64_BYTES);
-        let jpeg = base64::engine::general_purpose::STANDARD.decode(&compact).unwrap();
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(&compact)
+            .unwrap();
         let (_, w, h) = decode_rgb(&jpeg).expect("decodes");
         assert_eq!((w, h), (MAX_DIM, MAX_DIM * 1080 / 1920));
     }
@@ -165,7 +172,9 @@ mod tests {
     #[test]
     fn a_small_frame_keeps_its_size() {
         let compact = compact_base64(&sample_jpeg(400, 300)).expect("compact");
-        let jpeg = base64::engine::general_purpose::STANDARD.decode(&compact).unwrap();
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(&compact)
+            .unwrap();
         let (_, w, h) = decode_rgb(&jpeg).expect("decodes");
         assert_eq!((w, h), (400, 300));
     }
@@ -208,7 +217,10 @@ mod tests {
         // One edge over the cap, or the area over the cap, is refused too.
         assert_eq!(validate_jpeg(&header_only_jpeg(8_193, 16)), None);
         assert_eq!(validate_jpeg(&header_only_jpeg(8_000, 2_100)), None);
-        assert_eq!(validate_jpeg(&header_only_jpeg(4_000, 4_000)), Some((4_000, 4_000)));
+        assert_eq!(
+            validate_jpeg(&header_only_jpeg(4_000, 4_000)),
+            Some((4_000, 4_000))
+        );
     }
 
     #[test]

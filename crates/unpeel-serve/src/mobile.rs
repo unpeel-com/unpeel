@@ -1874,8 +1874,7 @@ fn handle_with_effects(
             (status, body.to_string())
         }
         ("POST", "/mobile/schedules") => {
-            let (status, body) =
-                unpeel_core::schedules::controller_response(&body_json(request));
+            let (status, body) = unpeel_core::schedules::controller_response(&body_json(request));
             (status, body.to_string())
         }
         ("POST", "/mobile/openers") => {

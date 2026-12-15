@@ -83,7 +83,11 @@ impl ScheduleRunner {
         };
         let by_id: HashMap<&str, &SessionRow> =
             rows.iter().map(|row| (row.id.as_str(), row)).collect();
-        let busy: HashSet<String> = self.in_flight.lock().map(|set| set.clone()).unwrap_or_default();
+        let busy: HashSet<String> = self
+            .in_flight
+            .lock()
+            .map(|set| set.clone())
+            .unwrap_or_default();
         let decide = |schedule: &schedules::Schedule| {
             let state = target_state(&by_id, &schedule.session_id);
             // The creator's live write access only matters once it's due.
@@ -144,7 +148,11 @@ impl ScheduleRunner {
             })
             .collect();
         // Re-read before acting: a pause or edit since the first load wins.
-        let fresh = if to_boot.is_empty() { None } else { schedules::load().ok() };
+        let fresh = if to_boot.is_empty() {
+            None
+        } else {
+            schedules::load().ok()
+        };
         for id in to_boot {
             let Some(schedule) = fresh
                 .as_ref()
@@ -164,7 +172,12 @@ impl ScheduleRunner {
             };
             self.booting
                 .insert(id.clone(), (schedule.next_run_at_ms, Instant::now()));
-            self.boot(schedule.id.clone(), schedule.session_id.clone(), action, hook_port);
+            self.boot(
+                schedule.id.clone(),
+                schedule.session_id.clone(),
+                action,
+                hook_port,
+            );
         }
         if due.is_empty() {
             return;
@@ -220,7 +233,10 @@ impl ScheduleRunner {
                         Ok(()) => ("delivered".to_string(), true),
                         Err(error) => (format!("failed: {error}"), false),
                     };
-                    trace(&format!("{} → {}: {result}", schedule.id, schedule.session_id));
+                    trace(&format!(
+                        "{} → {}: {result}",
+                        schedule.id, schedule.session_id
+                    ));
                     let _ = schedules::edit(|file| {
                         if let Some(stored) =
                             file.schedules.iter_mut().find(|s| s.id == schedule.id)
@@ -273,7 +289,9 @@ impl ScheduleRunner {
                 match outcome {
                     Ok(()) => trace(&format!("{schedule_id} resumed {session_id} ({action:?})")),
                     Err(error) => {
-                        trace(&format!("{schedule_id} could not resume {session_id}: {error:?}"));
+                        trace(&format!(
+                            "{schedule_id} could not resume {session_id}: {error:?}"
+                        ));
                         let reason = if action == ControllerSessionAction::ResumeAgent {
                             "skipped: no agent running"
                         } else {

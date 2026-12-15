@@ -95,8 +95,9 @@ impl TakeoverNotifyGate {
         }
         // Bounded: forget entries past the window before adding.
         if self.last.len() >= 1_024 {
-            self.last
-                .retain(|_, (at, _)| now.saturating_duration_since(*at) < BROWSER_TAKEOVER_THROTTLE);
+            self.last.retain(|_, (at, _)| {
+                now.saturating_duration_since(*at) < BROWSER_TAKEOVER_THROTTLE
+            });
         }
         self.last
             .insert(session_id.to_owned(), (now, request_id.to_owned()));

@@ -1117,7 +1117,6 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-
 // MARK: - `unpeel schedules`
 
 const SCHEDULES_USAGE: &str = "usage: unpeel schedules [list] [--session ID] [--json]
@@ -1143,7 +1142,11 @@ fn schedule_timing_spec(parsed: &Args) -> unpeel_core::schedules::TimingSpec {
 /// outside Unpeel the user edits `schedules.json` directly.
 fn schedules_cli(parsed: &Args) -> Result<i32, String> {
     use unpeel_core::schedules;
-    let sub = parsed.positional.get(1).map(String::as_str).unwrap_or("list");
+    let sub = parsed
+        .positional
+        .get(1)
+        .map(String::as_str)
+        .unwrap_or("list");
     let inside = crate::mcp_cli::inside_session();
     let schedule_id = || {
         parsed
@@ -1167,7 +1170,10 @@ fn schedules_cli(parsed: &Args) -> Result<i32, String> {
             if parsed.has("json") {
                 let json: Vec<serde_json::Value> =
                     listed.iter().map(|s| schedules::summary_json(s)).collect();
-                println!("{}", serde_json::to_string_pretty(&json).unwrap_or_default());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json).unwrap_or_default()
+                );
                 return Ok(0);
             }
             if listed.is_empty() {
@@ -1222,7 +1228,11 @@ fn schedules_cli(parsed: &Args) -> Result<i32, String> {
                 if let Some(minutes) = spec.in_minutes {
                     arguments.insert("in_minutes".into(), minutes.into());
                 }
-                return Ok(crate::mcp_cli::call("sessions", arguments, Some("schedule")));
+                return Ok(crate::mcp_cli::call(
+                    "sessions",
+                    arguments,
+                    Some("schedule"),
+                ));
             }
             schedules::require_agent_session(&row.id)?;
             let now = schedules::now_ms();
@@ -1257,7 +1267,11 @@ fn schedules_cli(parsed: &Args) -> Result<i32, String> {
             if inside {
                 let mut arguments = serde_json::Map::new();
                 arguments.insert("schedule_id".into(), id.into());
-                return Ok(crate::mcp_cli::call("sessions", arguments, Some("unschedule")));
+                return Ok(crate::mcp_cli::call(
+                    "sessions",
+                    arguments,
+                    Some("unschedule"),
+                ));
             }
             schedules::edit(|file| {
                 let before = file.schedules.len();
@@ -1275,12 +1289,19 @@ fn schedules_cli(parsed: &Args) -> Result<i32, String> {
             let id = schedule_id()?;
             if inside {
                 if sub == "run" {
-                    return Err("run now is the user's: use the Unpeel app or a terminal outside Unpeel".into());
+                    return Err(
+                        "run now is the user's: use the Unpeel app or a terminal outside Unpeel"
+                            .into(),
+                    );
                 }
                 let mut arguments = serde_json::Map::new();
                 arguments.insert("schedule_id".into(), id.into());
                 arguments.insert("enabled".into(), (sub == "resume").into());
-                return Ok(crate::mcp_cli::call("sessions", arguments, Some("schedule")));
+                return Ok(crate::mcp_cli::call(
+                    "sessions",
+                    arguments,
+                    Some("schedule"),
+                ));
             }
             let now = schedules::now_ms();
             schedules::edit(|file| {
@@ -1372,4 +1393,3 @@ mod tests {
         }
     }
 }
-

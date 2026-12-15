@@ -54,15 +54,14 @@ pub fn tint_hex(command: &str) -> Option<u32> {
 }
 
 pub fn spinner_tint_hex(command: &str) -> Option<u32> {
-    runtime_for_command(command)
-        .and_then(|runtime| {
-            runtime
-                .display
-                .spinner_tint
-                .as_deref()
-                .or(runtime.display.tint.as_deref())
-                .and_then(parse_hex_color)
-        })
+    runtime_for_command(command).and_then(|runtime| {
+        runtime
+            .display
+            .spinner_tint
+            .as_deref()
+            .or(runtime.display.tint.as_deref())
+            .and_then(parse_hex_color)
+    })
 }
 
 pub fn tint_rgb(command: &str) -> Option<(u8, u8, u8)> {

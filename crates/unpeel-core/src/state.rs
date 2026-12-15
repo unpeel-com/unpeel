@@ -487,7 +487,9 @@ impl BrowserSettings {
                 "" => None,
                 "private" | "session" => Some(BrowserProfileChoice::Private),
                 "project" => Some(BrowserProfileChoice::Root(project_root.to_string())),
-                "workspace" => Some(BrowserProfileChoice::Root(WORKSPACE_BROWSER_ROOT.to_string())),
+                "workspace" => Some(BrowserProfileChoice::Root(
+                    WORKSPACE_BROWSER_ROOT.to_string(),
+                )),
                 id => self
                     .profiles
                     .iter()
@@ -1738,7 +1740,10 @@ mod browser_profile_tests {
     #[test]
     fn legacy_modes_still_choose_the_same_folder() {
         let mut settings = BrowserSettings::default();
-        assert_eq!(settings.profile_choice("p1"), BrowserProfileChoice::Root("p1".into()));
+        assert_eq!(
+            settings.profile_choice("p1"),
+            BrowserProfileChoice::Root("p1".into())
+        );
         settings.profile_mode = "workspace".into();
         assert_eq!(
             settings.profile_choice("p1"),
@@ -1753,12 +1758,25 @@ mod browser_profile_tests {
         let mut settings = settings();
         settings.profile_mode = "session".into();
         settings.default_profile = "work".into();
-        assert_eq!(settings.profile_choice("p1"), BrowserProfileChoice::Root("profile-work".into()));
-        settings.project_profiles.insert("p1".into(), "private".into());
-        settings.project_profiles.insert("p2".into(), "project".into());
+        assert_eq!(
+            settings.profile_choice("p1"),
+            BrowserProfileChoice::Root("profile-work".into())
+        );
+        settings
+            .project_profiles
+            .insert("p1".into(), "private".into());
+        settings
+            .project_profiles
+            .insert("p2".into(), "project".into());
         assert_eq!(settings.profile_choice("p1"), BrowserProfileChoice::Private);
-        assert_eq!(settings.profile_choice("p2"), BrowserProfileChoice::Root("p2".into()));
-        assert_eq!(settings.profile_choice("p3"), BrowserProfileChoice::Root("profile-work".into()));
+        assert_eq!(
+            settings.profile_choice("p2"),
+            BrowserProfileChoice::Root("p2".into())
+        );
+        assert_eq!(
+            settings.profile_choice("p3"),
+            BrowserProfileChoice::Root("profile-work".into())
+        );
     }
 
     #[test]
@@ -1766,7 +1784,10 @@ mod browser_profile_tests {
         let mut settings = settings();
         settings.project_profiles.insert("p1".into(), "gone".into());
         settings.default_profile = "also-gone".into();
-        assert_eq!(settings.profile_choice("p1"), BrowserProfileChoice::Root("p1".into()));
+        assert_eq!(
+            settings.profile_choice("p1"),
+            BrowserProfileChoice::Root("p1".into())
+        );
     }
 
     #[test]
@@ -1775,6 +1796,9 @@ mod browser_profile_tests {
             serde_json::from_str(r#"{"headed":true,"profile_mode":"workspace"}"#).unwrap();
         assert!(parsed.profiles.is_empty() && parsed.project_profiles.is_empty());
         let out = serde_json::to_value(&parsed).unwrap();
-        assert!(out.get("profiles").is_none(), "empty fields stay out of app-state.json");
+        assert!(
+            out.get("profiles").is_none(),
+            "empty fields stay out of app-state.json"
+        );
     }
 }

@@ -6769,7 +6769,6 @@ mod tests {
             );
             assert_eq!(code, RESULT_OK);
             assert_eq!(take_owned_json(pointer, length)["requestID"], 52);
-
         }
 
         assert_eq!(

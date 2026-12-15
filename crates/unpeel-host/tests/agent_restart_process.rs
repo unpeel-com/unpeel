@@ -632,13 +632,7 @@ fn blank_terminal_never_claims_mcp_registration_or_agent_restart() {
         .collect();
     assert_eq!(
         tool_names,
-        vec![
-            "agents",
-            "sessions",
-            "workspace",
-            "artifacts",
-            "browser"
-        ]
+        vec!["agents", "sessions", "workspace", "artifacts", "browser"]
     );
 
     // Persisted Kiro configs from before the generic gate rename invoke the
@@ -686,13 +680,7 @@ fn blank_terminal_never_claims_mcp_registration_or_agent_restart() {
         .collect::<Vec<_>>();
     assert_eq!(
         legacy_tool_names,
-        vec![
-            "agents",
-            "sessions",
-            "workspace",
-            "artifacts",
-            "browser"
-        ]
+        vec!["agents", "sessions", "workspace", "artifacts", "browser"]
     );
     let denied_computer = legacy_responses
         .iter()

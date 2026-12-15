@@ -1879,7 +1879,8 @@ fn session_summary_with_menu_attention(
         if crate::browser_live::browser_open(&manifest.session.id) {
             value["browserOpen"] = true.into();
             // The agent asked a person to take over (browser_request_takeover).
-            if let Some(reason) = crate::browser_live::takeover_request_reason(&manifest.session.id) {
+            if let Some(reason) = crate::browser_live::takeover_request_reason(&manifest.session.id)
+            {
                 value["browserTakeoverReason"] = reason.into();
             }
         }

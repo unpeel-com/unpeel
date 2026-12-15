@@ -40,8 +40,10 @@ mod tempdir {
 fn fixture(session: &str) -> Fixture {
     // Short root: engine sockets live here and sockaddr_un caps paths near
     // 104 bytes (macOS temp dirs are already long).
-    let root = std::path::PathBuf::from("/tmp")
-        .join(format!("ubl-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    let root = std::path::PathBuf::from("/tmp").join(format!(
+        "ubl-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..10]
+    ));
     let env = Env {
         socket_dir: root.join("sockets"),
         sessions_dir: root.join("sessions"),
@@ -104,9 +106,16 @@ fn fake_engine_messages(env: &Env, session: &str, messages: Vec<Value>) -> mpsc:
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let key = format!("unpeel-{session}");
-    std::fs::write(env.socket_dir.join(format!("{key}.pid")), std::process::id().to_string())
-        .unwrap();
-    std::fs::write(env.socket_dir.join(format!("{key}.stream")), port.to_string()).unwrap();
+    std::fs::write(
+        env.socket_dir.join(format!("{key}.pid")),
+        std::process::id().to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        env.socket_dir.join(format!("{key}.stream")),
+        port.to_string(),
+    )
+    .unwrap();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -204,7 +213,11 @@ fn real_frame() -> &'static str {
     jpeg_encoder::Encoder::new(&mut jpeg, 92)
         .encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
         .unwrap();
-    Box::leak(base64::engine::general_purpose::STANDARD.encode(jpeg).into_boxed_str())
+    Box::leak(
+        base64::engine::general_purpose::STANDARD
+            .encode(jpeg)
+            .into_boxed_str(),
+    )
 }
 
 /// A small solid-color JPEG as base64, leaked for `fake_engine`.
@@ -215,7 +228,11 @@ fn tiny_jpeg(shade: u8) -> &'static str {
     jpeg_encoder::Encoder::new(&mut jpeg, 80)
         .encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
         .unwrap();
-    Box::leak(base64::engine::general_purpose::STANDARD.encode(jpeg).into_boxed_str())
+    Box::leak(
+        base64::engine::general_purpose::STANDARD
+            .encode(jpeg)
+            .into_boxed_str(),
+    )
 }
 
 #[test]
@@ -241,10 +258,20 @@ fn relay_viewers_get_a_compact_frame_with_the_page_size() {
 
     let relay = frame_for(Some("relay:ns:1:7"), None);
     assert_eq!(relay["compact"], true);
-    assert_eq!((relay["width"].clone(), relay["height"].clone()), (json!(1280), json!(720)));
+    assert_eq!(
+        (relay["width"].clone(), relay["height"].clone()),
+        (json!(1280), json!(720))
+    );
     let compact = relay["jpegBase64"].as_str().unwrap();
-    assert!(compact.len() < original.len() / 2, "{} vs {}", compact.len(), original.len());
-    let jpeg = base64::engine::general_purpose::STANDARD.decode(compact).unwrap();
+    assert!(
+        compact.len() < original.len() / 2,
+        "{} vs {}",
+        compact.len(),
+        original.len()
+    );
+    let jpeg = base64::engine::general_purpose::STANDARD
+        .decode(compact)
+        .unwrap();
     let mut decoder = jpeg_decoder::Decoder::new(&jpeg[..]);
     decoder.read_info().unwrap();
     let info = decoder.info().unwrap();
@@ -252,7 +279,10 @@ fn relay_viewers_get_a_compact_frame_with_the_page_size() {
     // The same frame is compacted once and served from the cache.
     assert_eq!(frame_for(Some("relay:ns:1:8"), None)["jpegBase64"], compact);
 
-    assert_eq!(frame_for(Some("relay:ns:1:9"), Some("full"))["jpegBase64"], original);
+    assert_eq!(
+        frame_for(Some("relay:ns:1:9"), Some("full"))["jpegBase64"],
+        original
+    );
     assert_eq!(frame_for(None, Some("compact"))["compact"], true);
     let mut bad = request("GET", "/mobile/browser-live/frame", "a");
     bad.query.insert("session_id".into(), session.clone());
@@ -270,12 +300,16 @@ fn frame_long_poll_returns_newest_frame_then_unchanged() {
     req.query.insert("session_id".into(), session.clone());
     req.query.insert("wait_ms".into(), "3000".into());
     // Wait until both frames have arrived (latest wins).
+    // Poll against a deadline, not a fixed count: a slow runner delivers
+    // the second frame later than the first answers come back.
     let mut body = Value::Null;
-    for _ in 0..20 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
         body = call(&fx.env, &req).body;
         if body["jpegBase64"] == second {
             break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert_eq!(body["jpegBase64"], second);
     assert_eq!(body["width"], 1280);
@@ -417,8 +451,8 @@ fn translate_rejects_malformed_events() {
     ] {
         assert!(translate_event(&bad).is_err(), "{bad}");
     }
-    let wheel = translate_event(&json!({"kind":"pointer","action":"wheel","x":5,"y":5,"dy":120}))
-        .unwrap();
+    let wheel =
+        translate_event(&json!({"kind":"pointer","action":"wheel","x":5,"y":5,"dy":120})).unwrap();
     assert_eq!(wheel[0]["eventType"], "mouseWheel");
     assert_eq!(wheel[0]["deltaY"], 120.0);
     let enter = translate_event(&json!({"kind":"key","action":"down","key":"Enter"})).unwrap();
@@ -426,7 +460,9 @@ fn translate_rejects_malformed_events() {
     let newline = translate_event(&json!({"kind":"text","value":"a\nb"})).unwrap();
     assert_eq!(newline.len(), 6);
     assert_eq!(newline[2]["key"], "Enter");
-    assert!(translate_event(&json!({"kind":"text","value":"x".repeat(MAX_TEXT_CHARS + 1)})).is_err());
+    assert!(
+        translate_event(&json!({"kind":"text","value":"x".repeat(MAX_TEXT_CHARS + 1)})).is_err()
+    );
 }
 
 /// End to end against the real pinned engine. Run with
@@ -450,10 +486,16 @@ fn real_engine_streams_frames_and_accepts_takeover_input() {
             .expect("engine runs");
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     };
-    run(&["open", "data:text/html,<body style='height:5000px'><h1>live</h1></body>"]);
+    run(&[
+        "open",
+        "data:text/html,<body style='height:5000px'><h1>live</h1></body>",
+    ]);
     // Browser MCP switches streaming off at launch; watching switches it on.
     run(&["stream", "disable"]);
-    assert!(engine_stream_port(&fx.env, &session).is_none(), "stream is off");
+    assert!(
+        engine_stream_port(&fx.env, &session).is_none(),
+        "stream is off"
+    );
     let mut state_req = request("GET", "/mobile/browser-live/state", "phone");
     state_req.query.insert("session_id".into(), session.clone());
     assert_eq!(call(&fx.env, &state_req).body["available"], true);
@@ -490,8 +532,11 @@ fn real_engine_streams_frames_and_accepts_takeover_input() {
     assert_ne!(scrolled, "0", "stream input scrolled the page");
 
     // Drag-select: press, move with the button held, release.
-    run(&["eval", "window.scrollTo(0,0); document.body.innerHTML = \
-        '<p style=\"font:32px monospace;margin:40px\">select these words please</p>'; 1"]);
+    run(&[
+        "eval",
+        "window.scrollTo(0,0); document.body.innerHTML = \
+        '<p style=\"font:32px monospace;margin:40px\">select these words please</p>'; 1",
+    ]);
     input.body = json!({"sessionID": session, "leaseID": lease_id, "events": [
         {"kind":"pointer","action":"move","x":45,"y":60},
         {"kind":"pointer","action":"down","x":45,"y":60,"button":"left"},
@@ -509,7 +554,10 @@ fn real_engine_streams_frames_and_accepts_takeover_input() {
         }
     }
     run(&["close"]);
-    assert!(selected.contains("these"), "drag selected text: {selected:?}");
+    assert!(
+        selected.contains("these"),
+        "drag selected text: {selected:?}"
+    );
 }
 
 #[test]
@@ -522,10 +570,16 @@ fn frames_that_are_not_bounded_jpegs_are_never_served() {
     let mut bomb = base64::engine::general_purpose::STANDARD
         .decode(tiny_jpeg(90))
         .unwrap();
-    let sof = bomb.windows(2).position(|w| w == [0xFF, 0xC0]).expect("SOF0");
+    let sof = bomb
+        .windows(2)
+        .position(|w| w == [0xFF, 0xC0])
+        .expect("SOF0");
     bomb[sof + 5..sof + 9].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
-    let bomb: &'static str =
-        Box::leak(base64::engine::general_purpose::STANDARD.encode(bomb).into_boxed_str());
+    let bomb: &'static str = Box::leak(
+        base64::engine::general_purpose::STANDARD
+            .encode(bomb)
+            .into_boxed_str(),
+    );
     let png: &'static str = Box::leak(
         base64::engine::general_purpose::STANDARD
             .encode(b"\x89PNG\r\n\x1a\nxxxxxxxxxxxxxxxx")
@@ -533,7 +587,10 @@ fn frames_that_are_not_bounded_jpegs_are_never_served() {
     );
     let good = tiny_jpeg(30);
     let _rx = fake_engine(&fx.env, &session, vec![bomb, png, "QkJC", good]);
-    for (id, profile) in [(Some("direct:1"), "full"), (Some("relay:ns:1:2"), "compact")] {
+    for (id, profile) in [
+        (Some("direct:1"), "full"),
+        (Some("relay:ns:1:2"), "compact"),
+    ] {
         let mut req = request("GET", "/mobile/browser-live/frame", "a");
         req.id = id.map(str::to_owned);
         req.query.insert("session_id".into(), session.clone());
@@ -542,7 +599,9 @@ fn frames_that_are_not_bounded_jpegs_are_never_served() {
         let body = call(&fx.env, &req).body;
         assert_eq!(body["seq"], 1, "only the valid frame got a seq: {body}");
         let data = body["jpegBase64"].as_str().expect("a frame");
-        let jpeg = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+        let jpeg = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
         assert!(compact::validate_jpeg(&jpeg).is_some());
         if profile == "full" {
             assert_eq!(data, good);
@@ -589,7 +648,10 @@ fn frame_and_state_carry_the_engine_reported_page_url() {
         &json!({"type":"url","url":"https://evil.example/\u{202E}gpj.exe"}),
         &mut seq,
     );
-    assert_eq!(viewer.url().as_deref(), Some("https://evil.example/gpj.exe"));
+    assert_eq!(
+        viewer.url().as_deref(),
+        Some("https://evil.example/gpj.exe")
+    );
 }
 
 #[test]
@@ -614,7 +676,10 @@ fn page_urls_lose_userinfo_and_are_capped() {
         sanitize_page_url("https://example.com/a\nb\u{200B}c").as_deref(),
         Some("https://example.com/abc")
     );
-    assert_eq!(sanitize_page_url("about:blank").as_deref(), Some("about:blank"));
+    assert_eq!(
+        sanitize_page_url("about:blank").as_deref(),
+        Some("about:blank")
+    );
     assert_eq!(sanitize_page_url("   "), None);
     let long = format!("data:text/html,{}", "x".repeat(10_000));
     assert_eq!(sanitize_page_url(&long).unwrap().chars().count(), 2_048);
@@ -628,7 +693,9 @@ fn takeover_reasons_are_sanitized_everywhere() {
     );
     // Bidi overrides/isolates, zero-width characters, and controls vanish.
     assert_eq!(
-        sanitize_takeover_reason("Pay \u{202E}001$\u{202C} \u{2066}x\u{2069}\u{200B}\u{FEFF}\u{7}!"),
+        sanitize_takeover_reason(
+            "Pay \u{202E}001$\u{202C} \u{2066}x\u{2069}\u{200B}\u{FEFF}\u{7}!"
+        ),
         "Pay 001$ x!"
     );
     let capped = sanitize_takeover_reason(&"word ".repeat(200));
@@ -659,7 +726,8 @@ fn takeover_reasons_are_sanitized_everywhere() {
     assert!(read_request(&fx.env.session_dir("s1")).is_none());
     std::fs::write(
         &path,
-        json!({"requestID": "r2", "reason": "\u{200B}", "requestedAtUnixMs": unix_ms()}).to_string(),
+        json!({"requestID": "r2", "reason": "\u{200B}", "requestedAtUnixMs": unix_ms()})
+            .to_string(),
     )
     .unwrap();
     assert_eq!(
@@ -672,8 +740,14 @@ fn takeover_reasons_are_sanitized_everywhere() {
 fn one_input_request_translates_to_a_bounded_message_count() {
     let text = json!({"kind":"text","value":"x".repeat(MAX_TEXT_CHARS)});
     // One full text event is 2 × 2048 = 4096 messages: allowed.
-    assert_eq!(translate_events(std::slice::from_ref(&text)).unwrap().len(), MAX_INPUT_MESSAGES);
-    let two = vec![text.clone(), json!({"kind":"pointer","action":"move","x":1,"y":1})];
+    assert_eq!(
+        translate_events(std::slice::from_ref(&text)).unwrap().len(),
+        MAX_INPUT_MESSAGES
+    );
+    let two = vec![
+        text.clone(),
+        json!({"kind":"pointer","action":"move","x":1,"y":1}),
+    ];
     assert!(translate_events(&two).is_err());
     assert!(translate_events(&vec![text; MAX_INPUT_EVENTS]).is_err());
 }
@@ -711,7 +785,11 @@ fn a_stalled_engine_cannot_block_writes_or_close() {
         }
     }
     assert!(failed, "the stalled socket eventually refuses writes");
-    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
 
     // close() never waits on the writer lock: it returns while another
     // thread holds it, and shutting the socket down frees that writer.
@@ -729,6 +807,12 @@ fn a_stalled_engine_cannot_block_writes_or_close() {
     drop(guard);
     assert!(viewer.is_closed());
     let mut buf = [0u8; 1];
-    server.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    assert_eq!(server.read(&mut buf).unwrap_or(0), 0, "socket was shut down");
+    server
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    assert_eq!(
+        server.read(&mut buf).unwrap_or(0),
+        0,
+        "socket was shut down"
+    );
 }

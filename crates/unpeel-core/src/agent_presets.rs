@@ -8,7 +8,6 @@
 
 use serde_json::{json, Map, Value};
 
-
 /// Id prefix of the generated agent rows older builds projected. Migrated
 /// rows keep it, so a released Controller editing by id still finds them.
 pub const AGENT_DEFAULT_PREFIX: &str = "__agent_default__:";
@@ -132,7 +131,9 @@ pub fn migrate_to_saved_commands(
     });
     let covered = saved_global_runtimes(&presets);
     for agent in agents.as_array().into_iter().flatten() {
-        let Some(id) = agent["id"].as_str() else { continue };
+        let Some(id) = agent["id"].as_str() else {
+            continue;
+        };
         if agent["installed"] != true || covered.contains(id) {
             continue;
         }
@@ -151,7 +152,10 @@ pub fn migrate_to_saved_commands(
             )
         })
     };
-    let activation = object.get("plugin_activation").cloned().unwrap_or(Value::Null);
+    let activation = object
+        .get("plugin_activation")
+        .cloned()
+        .unwrap_or(Value::Null);
     for row in presets.iter_mut() {
         if activation.get(activation_id(row)).and_then(Value::as_bool) == Some(false) {
             row["enabled"] = false.into();
@@ -168,7 +172,10 @@ pub fn migrate_to_saved_commands(
     if !order.is_empty() {
         presets.sort_by_key(|row| {
             let id = activation_id(row);
-            order.iter().position(|entry| *entry == id).unwrap_or(usize::MAX)
+            order
+                .iter()
+                .position(|entry| *entry == id)
+                .unwrap_or(usize::MAX)
         });
     }
     object.insert("presets".into(), Value::Array(presets));
@@ -218,7 +225,11 @@ mod tests {
         let state = migrate(json!({"presets":[{"id":"mine","label":"Claude plan",
             "command":"claude --plan","enabled":true,"project_id":null}], "future":42}));
         let presets = state["presets"].as_array().unwrap();
-        assert_eq!(presets.len(), 2, "claude is covered; codex materializes; gemini is not installed");
+        assert_eq!(
+            presets.len(),
+            2,
+            "claude is covered; codex materializes; gemini is not installed"
+        );
         assert_eq!(presets[1]["id"], "__agent_default__:com.openai.codex");
         assert_eq!(presets[1]["command"], "codex");
         assert_eq!(state["future"], 42);
@@ -236,14 +247,28 @@ mod tests {
             "plugin_activation":{"com.openai.codex":false,"preset:tool":false},
             "plugin_order":["com.openai.codex","preset:tool","com.anthropic.claude-code"]
         }));
-        let ids: Vec<&str> = state["presets"].as_array().unwrap().iter()
-            .map(|row| row["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["__agent_default__:com.openai.codex", "tool",
-            "__agent_default__:com.anthropic.claude-code", "app"]);
+        let ids: Vec<&str> = state["presets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "__agent_default__:com.openai.codex",
+                "tool",
+                "__agent_default__:com.anthropic.claude-code",
+                "app"
+            ]
+        );
         assert_eq!(state["presets"][0]["enabled"], false);
         assert_eq!(state["presets"][1]["enabled"], false);
         assert_eq!(state["presets"][2]["enabled"], true);
-        assert_eq!(state["plugin_order"][0], "com.openai.codex", "legacy keys stay for older builds");
+        assert_eq!(
+            state["plugin_order"][0], "com.openai.codex",
+            "legacy keys stay for older builds"
+        );
     }
 
     #[test]

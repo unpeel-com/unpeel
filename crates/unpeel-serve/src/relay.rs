@@ -1112,10 +1112,16 @@ mod tests {
         const { assert!(FRAME_LONG_POLLS_GLOBAL < DISPATCH_WORKERS) };
         let gate = LongPollGate::default();
         let a1 = gate.acquire("ns", 1).expect("first poll on connection 1");
-        assert!(gate.acquire("ns", 1).is_none(), "one parked poll per connection");
+        assert!(
+            gate.acquire("ns", 1).is_none(),
+            "one parked poll per connection"
+        );
         let b1 = gate.acquire("ns", 2).expect("connection 2 gets a slot");
         assert!(gate.acquire("ns", 3).is_none(), "global cap reached");
-        assert!(gate.acquire("other", 9).is_none(), "global cap spans namespaces");
+        assert!(
+            gate.acquire("other", 9).is_none(),
+            "global cap spans namespaces"
+        );
         drop(a1);
         let c1 = gate.acquire("ns", 3).expect("a released slot is reusable");
         drop((b1, c1));

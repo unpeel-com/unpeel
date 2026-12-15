@@ -180,7 +180,12 @@ impl SiteLogins {
 
     pub(crate) fn save_after(&self, tool: &str) {
         if SAVE_AFTER.contains(&tool) {
-            save(&self.binary, &self.session_id, &self.state_dir, &self.patterns);
+            save(
+                &self.binary,
+                &self.session_id,
+                &self.state_dir,
+                &self.patterns,
+            );
         }
     }
 }
@@ -203,7 +208,9 @@ fn save(binary: &Path, session_id: &str, state_dir: &Path, patterns: &[String]) 
         .into_iter()
         .filter(|cookie| !cookie.expired(now) && cookie_allowed(cookie, patterns))
         .collect();
-    let Ok(_lock) = lock_jar(state_dir) else { return };
+    let Ok(_lock) = lock_jar(state_dir) else {
+        return;
+    };
     let path = state_dir.join(JAR_FILE);
     let merged = merge_jar(read_jar(&path, &key), snapshot, now);
     if let Err(error) = write_jar(&path, &key, &merged) {
@@ -280,12 +287,18 @@ pub(crate) fn parse_state_cookies(value: &Value) -> Vec<JarCookie> {
                             .filter(|path| path.starts_with('/'))
                             .unwrap_or("/")
                             .to_string(),
-                        expires: cookie.get("expires").and_then(Value::as_f64).unwrap_or(-1.0),
+                        expires: cookie
+                            .get("expires")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(-1.0),
                         http_only: cookie
                             .get("httpOnly")
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
-                        secure: cookie.get("secure").and_then(Value::as_bool).unwrap_or(false),
+                        secure: cookie
+                            .get("secure")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                         same_site: cookie
                             .get("sameSite")
                             .and_then(Value::as_str)
@@ -338,10 +351,12 @@ pub(crate) fn allowlist_patterns(raw: &str) -> Vec<String> {
 
 pub(crate) fn host_allowed(host: &str, patterns: &[String]) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    patterns.iter().any(|pattern| match pattern.strip_prefix("*.") {
-        Some(base) => host.ends_with(&format!(".{base}")),
-        None => host == *pattern,
-    })
+    patterns
+        .iter()
+        .any(|pattern| match pattern.strip_prefix("*.") {
+            Some(base) => host.ends_with(&format!(".{base}")),
+            None => host == *pattern,
+        })
 }
 
 /// A host-only cookie needs its host allowed. A domain cookie (`.d`) is also
@@ -545,7 +560,10 @@ mod tests {
     fn domain_cookies_need_their_base_or_its_wildcard() {
         let patterns = allowlist_patterns("*.google.com, example.com");
         assert!(cookie_allowed(&cookie("a", ".google.com", 0.0), &patterns));
-        assert!(cookie_allowed(&cookie("b", "accounts.google.com", 0.0), &patterns));
+        assert!(cookie_allowed(
+            &cookie("b", "accounts.google.com", 0.0),
+            &patterns
+        ));
         assert!(!cookie_allowed(&cookie("c", "google.com", 0.0), &patterns));
         assert!(cookie_allowed(&cookie("d", ".example.com", 0.0), &patterns));
         assert!(!cookie_allowed(&cookie("e", ".evil.com", 0.0), &patterns));
@@ -592,15 +610,35 @@ mod tests {
         assert_eq!(
             batch[0],
             [
-                "cookies", "set", "x", "1", "--url", "https://www.iana.org/", "--path", "/",
-                "--httpOnly", "--secure", "--expires", "1797340922"
+                "cookies",
+                "set",
+                "x",
+                "1",
+                "--url",
+                "https://www.iana.org/",
+                "--path",
+                "/",
+                "--httpOnly",
+                "--secure",
+                "--expires",
+                "1797340922"
             ]
         );
         assert_eq!(
             batch[1],
             [
-                "cookies", "set", "w", "9", "--url", "https://example.com/app", "--path", "/app",
-                "--domain", ".example.com", "--sameSite", "Lax"
+                "cookies",
+                "set",
+                "w",
+                "9",
+                "--url",
+                "https://example.com/app",
+                "--path",
+                "/app",
+                "--domain",
+                ".example.com",
+                "--sameSite",
+                "Lax"
             ]
         );
     }

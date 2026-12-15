@@ -241,9 +241,7 @@ fn bundled_cli_dir(host_bin: &std::path::Path) -> Option<String> {
 /// startup files have already run.
 fn append_to_path_export(dir: &str) -> String {
     let quoted = shared::shell_quote(dir);
-    format!(
-        "case \":$PATH:\" in *:{quoted}:*) ;; *) export PATH=\"$PATH\":{quoted} ;; esac"
-    )
+    format!("case \":$PATH:\" in *:{quoted}:*) ;; *) export PATH=\"$PATH\":{quoted} ;; esac")
 }
 
 /// Evidence that the agent this Session launches can actually reach the

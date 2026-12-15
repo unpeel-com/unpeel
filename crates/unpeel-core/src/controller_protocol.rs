@@ -152,7 +152,10 @@ impl HostProtocolDescriptor {
         Self {
             major_version: HOST_PROTOCOL_MAJOR,
             minor_version: HOST_PROTOCOL_MINOR,
-            capabilities: capabilities.iter().map(|value| (*value).to_owned()).collect(),
+            capabilities: capabilities
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
         }
     }
 

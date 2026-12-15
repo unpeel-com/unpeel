@@ -15,7 +15,6 @@
 
 pub mod activity;
 mod activity_snapshot;
-mod workspace_name;
 pub mod approvals;
 pub mod computer;
 pub mod control;
@@ -33,11 +32,12 @@ pub mod pty_core_supervisor;
 pub mod relay;
 pub mod remote_streamer;
 pub mod retention;
-pub mod schedule_runner;
 pub mod runtime_presentation;
+pub mod schedule_runner;
 pub mod service;
 pub mod service_install;
 pub mod sessions;
 mod tracelog;
+mod workspace_name;
 
 pub use driver::HostRuntime;

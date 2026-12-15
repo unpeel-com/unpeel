@@ -11,6 +11,8 @@
 #[cfg(feature = "native-host")]
 pub mod activity_log;
 #[cfg(feature = "native-host")]
+pub mod agent_presets;
+#[cfg(feature = "native-host")]
 pub mod app_paths;
 #[cfg(feature = "native-host")]
 pub mod app_state;
@@ -77,8 +79,6 @@ pub mod mcp_host;
 pub mod menu_prompt;
 #[cfg(feature = "native-host")]
 mod pane_context;
-#[cfg(feature = "native-host")]
-pub mod agent_presets;
 /// Lexical guard that `controller-core` modules never reach into
 /// `native-host` modules ungated (the portable build is otherwise only
 /// exercised by `scripts/ci/check-portable-core.sh`).
