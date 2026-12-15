@@ -713,10 +713,6 @@ struct TerminalPaneContainer: View {
     @State private var paneConfirmation: PaneConfirmation?
     /// Path key of the split divider currently under the pointer.
     @State private var hoveredDividerID: String?
-    /// Pane currently under the pointer — the split buttons show only on the
-    /// active pane and the hovered pane, so a multi-pane split isn't cluttered
-    /// with a split affordance on every card.
-    @State private var hoveredPaneID: String?
 
     /// Gap between pane cards — the frame-material backdrop shows through,
     /// so every pane reads as its own floating surface. The divider strip IS
@@ -1158,13 +1154,6 @@ struct TerminalPaneContainer: View {
             }
         }
         .modifier(paneCardChrome(background: background, paneID: pane.paneID))
-        .onHover { hovering in
-            if hovering {
-                hoveredPaneID = pane.paneID
-            } else if hoveredPaneID == pane.paneID {
-                hoveredPaneID = nil
-            }
-        }
         .overlay { paneDropHighlight(for: pane) }
         .overlay { paneSortPreviewHighlight(for: pane) }
         .background {
@@ -1477,9 +1466,9 @@ struct TerminalPaneContainer: View {
                     // Same verbs as Session ▸ Split Pane Right (⌘D) / Down
                     // (⌘⇧D): empty launcher splitting THIS pane. Hidden when
                     // those menu items would be disabled (remote, full group,
-                    // launcher already open) and shown only on the active or
-                    // hovered pane so a multi-pane split stays uncluttered.
-                    if showsPaneSplitControls(for: pane) {
+                    // launcher already open); otherwise always visible on
+                    // every pane, like the browser button beside them.
+                    Group {
                         if isAuxiliaryRegion {
                             // The panel stacks vertically: one split verb, the
                             // same launcher ⌘D opens, arriving right below THIS
@@ -1681,10 +1670,6 @@ struct TerminalPaneContainer: View {
     /// lone main pane, and every project-sidebar pane) always reports itself
     /// active, which is exactly what made the buttons show everywhere. The
     /// border logic already resolves the ONE globally focused pane.
-    private func showsPaneSplitControls(for pane: PresentedPane) -> Bool {
-        hoveredPaneID == pane.paneID || paneIsFocused(pane)
-    }
-
     private func activatePane(_ paneID: String) {
         guard presentedPanes.contains(where: { $0.paneID == paneID }) else { return }
         if activePaneID != paneID {

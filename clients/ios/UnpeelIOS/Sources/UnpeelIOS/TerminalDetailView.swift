@@ -594,7 +594,7 @@ struct TerminalTopBar: View {
                             Label(
                                 store.selectedBrowserTakeoverReason == nil
                                     ? "Live browser" : "Live browser — the agent needs you",
-                                systemImage: "macwindow"
+                                systemImage: "cursorarrow.rays"
                             )
                         }
                     }
