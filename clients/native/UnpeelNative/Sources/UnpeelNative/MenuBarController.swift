@@ -48,8 +48,7 @@ final class MenuBarController: NSObject {
         }
     }
     private var currentMode: ButtonMode?
-    /// The badged "done jobs" mark, cached per menu-bar appearance — building
-    /// it parses two SVGs and composites them.
+    /// The unread badge keeps its color, so cache the tinted mark per appearance.
     private var badgedMarkCache: [Bool: NSImage] = [:]
     /// Orange-badged mark used when a session needs attention.
     private var blockedMarkCache: [Bool: NSImage] = [:]

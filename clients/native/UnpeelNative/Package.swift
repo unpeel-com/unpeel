@@ -58,6 +58,7 @@ let package = Package(
                 // Dock icon for the bare-executable spike (no .app bundle,
                 // so main.swift sets applicationIconImage at launch).
                 .copy("Resources/AppIcon.png"),
+                .copy("Resources/MenuBarMark.svg"),
                 .copy("Resources/TestFlightIcon.png"),
                 // Pixel mascot animation frames (13×13, extracted losslessly
                 // from unpeel-mascot/mascot-animated.webp; same assets as the
