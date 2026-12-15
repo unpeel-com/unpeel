@@ -1899,6 +1899,12 @@ pub fn mobile_snapshot(
             if !row.cwd.is_empty() {
                 obj.insert("cwd".into(), row.cwd.clone().into());
             }
+            // The GitHub pull request the agent is working on, detected from
+            // its transcript (`pull-request.json`). Additive; a link only.
+            // Same field shape as the native Host's summary.
+            if let Some(pr) = unpeel_core::pull_request::pull_request_marker(&row.id) {
+                obj.insert("pullRequest".into(), pr.controller_json());
+            }
             if let Some(alert) = latest_alert {
                 if let Some(body) = alert.message.as_deref() {
                     obj.insert("latestAlertBody".into(), body.into());

@@ -56,6 +56,9 @@ enum ChromeIcon: String, CaseIterable {
     /// A browser window (title bar with two dots) — the pane-header Browser
     /// Live button: this Session's agent browser is open.
     case browserWindow
+    /// Phosphor "github-logo" (regular) — the pane corner button for the
+    /// GitHub pull request the Session's agent is working on.
+    case github
     // Settings sidebar tab icons — Phosphor fill glyphs rendered with the
     // same glass gradient as the sidebar folder/gear marks.
     /// Phosphor "circle-half" — Settings ▸ Appearance.
@@ -209,6 +212,8 @@ enum ChromeIcon: String, CaseIterable {
         // split-pane rectangles beside it in the pane header.
         case .browserWindow:
             return ##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 256 256"><rect width="256" height="256" fill="none"/><path d="M104,208H44a12,12,0,0,1-12-12V60A12,12,0,0,1,44,48H212a12,12,0,0,1,12,12v52" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><line x1="32" y1="96" x2="224" y2="96" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><path d="M136,128V236l30-30,20,42,22-10-20-42h42Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-linejoin="round" stroke-width="12"/></svg>"##
+        case .github:
+            return ##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 256 256"><path d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68ZM200,112a40,40,0,0,1-40,40H112a40,40,0,0,1-40-40v-8a41.74,41.74,0,0,1,6.9-22.48A8,8,0,0,0,80,73.83a43.81,43.81,0,0,1,.79-33.58,43.88,43.88,0,0,1,32.32,20.06A8,8,0,0,0,119.82,64h32.35a8,8,0,0,0,6.74-3.69,43.87,43.87,0,0,1,32.32-20.06A43.81,43.81,0,0,1,192,73.83a8.09,8.09,0,0,0,1,7.65A41.72,41.72,0,0,1,200,104Z" fill="#FFFFFF"/></svg>"##
         // Phosphor "globe" (line) — local-site link mark.
         case .globe:
             return ##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 256 256"><rect width="256" height="256" fill="none"/><circle cx="128" cy="128" r="96" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><path d="M168,128c0,64-40,96-40,96s-40-32-40-96,40-96,40-96S168,64,168,128Z" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><line x1="37.46" y1="96" x2="218.54" y2="96" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/><line x1="37.46" y1="160" x2="218.54" y2="160" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="16"/></svg>"##
@@ -396,6 +401,7 @@ struct ChromeIconView: View {
         case .splitPaneDown: return "rectangle.split.1x2"
         case .globe: return "globe"
         case .browserWindow: return "cursorarrow.rays"
+        case .github: return "arrow.triangle.pull"
         case .settingsAppearance: return "circle.righthalf.filled"
         case .quickPreset: return "cursorarrow.click.2"
         case .settingsAgents: return "sparkles"

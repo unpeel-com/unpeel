@@ -1897,6 +1897,11 @@ fn session_summary_with_menu_attention(
     if !manifest.cwd.is_empty() {
         value["cwd"] = manifest.cwd.clone().into();
     }
+    // The GitHub pull request the agent is working on (`pull-request.json`).
+    // Additive; a link only. Same field shape as the serve Host's summary.
+    if let Some(pr) = crate::pull_request::pull_request_marker(&manifest.session.id) {
+        value["pullRequest"] = pr.controller_json();
+    }
     if let Some(provider) = provider_id(head) {
         value["providerID"] = provider.into();
     }

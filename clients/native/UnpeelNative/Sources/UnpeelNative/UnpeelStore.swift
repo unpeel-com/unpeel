@@ -10043,6 +10043,15 @@ final class UnpeelStore: ObservableObject {
 
     /// The pane-header globe: shown only while the Session's agent browser
     /// is actually running (Host-published `browserOpen`).
+    /// The GitHub pull request the Host found in this Session's transcript
+    /// (`pullRequest` on its summary): the pane's GitHub corner button.
+    func sessionPullRequest(_ sessionID: String) -> RemotePullRequest? {
+        guard let pr = remoteSummary(for: sessionID)?.pullRequest, pr.webURL != nil else {
+            return nil
+        }
+        return pr
+    }
+
     func sessionHasOpenBrowser(_ sessionID: String) -> Bool {
         sessionCanWatchBrowser(sessionID)
             && remoteSummary(for: sessionID)?.browserOpen == true

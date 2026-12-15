@@ -1561,7 +1561,8 @@ struct TerminalPaneContainer: View {
     // MARK: Corner controls
 
     /// The pane's top-right stack of round glass buttons, matching the
-    /// phone: Artifacts above Browser (only while the Session's agent
+    /// phone: Artifacts, then GitHub (only while the Host has found the
+    /// pull request the agent is working on), then Browser (only while the Session's agent
     /// browser is open; dotted while the agent asks, shimmering while it
     /// browses). Artifacts shows on every
     /// terminal pane where they are available — this Mac's own sessions, or
@@ -1577,6 +1578,9 @@ struct TerminalPaneContainer: View {
                     cache: cache,
                     remoteRuntime: isOwnLocalScope ? nil : store.remoteHostRuntime
                 )
+            }
+            if let pullRequest = store.sessionPullRequest(entry.id) {
+                PullRequestPaneButton(pullRequest: pullRequest)
             }
             if store.sessionHasOpenBrowser(entry.id) {
                 BrowserPaneButton(

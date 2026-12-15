@@ -805,6 +805,10 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
     /// actually runs, before any OSC 7 report arrives. Additive; absent on
     /// older Hosts ⇒ nil (fall back to the project path).
     public let cwd: String?
+    /// The GitHub pull request the Session's agent is working on, detected
+    /// by the Host from its transcript. A link only. Additive; nil on older
+    /// Hosts or when none was found.
+    public let pullRequest: RemotePullRequest?
 
     public init(
         id: String,
@@ -841,7 +845,8 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         browserTakeoverReason: String? = nil,
         latestAlertBody: String? = nil,
         latestAlertAtUnixMs: Int64? = nil,
-        cwd: String? = nil
+        cwd: String? = nil,
+        pullRequest: RemotePullRequest? = nil
     ) {
         self.id = id
         self.projectID = projectID
@@ -878,6 +883,7 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         self.latestAlertBody = latestAlertBody
         self.latestAlertAtUnixMs = latestAlertAtUnixMs
         self.cwd = cwd
+        self.pullRequest = pullRequest
     }
 
     // Custom decode so the newer fields are optional on the wire — a Mac that
@@ -896,6 +902,7 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         case latestAlertBody, latestAlertAtUnixMs
         case cwd
         case activitySource
+        case pullRequest
     }
 
     public init(from decoder: Decoder) throws {
@@ -937,6 +944,28 @@ public struct RemoteSessionSummary: Codable, Equatable, Identifiable, Sendable {
         latestAlertBody = try c.decodeIfPresent(String.self, forKey: .latestAlertBody)
         latestAlertAtUnixMs = try c.decodeIfPresent(Int64.self, forKey: .latestAlertAtUnixMs)
         cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
+        pullRequest = try? c.decodeIfPresent(RemotePullRequest.self, forKey: .pullRequest)
+    }
+}
+
+/// A GitHub pull request link the Host found in a Session's transcript
+/// (`pullRequest` on the session summary).
+public struct RemotePullRequest: Codable, Equatable, Hashable, Sendable {
+    public let url: String
+    /// `owner/name`.
+    public let repo: String
+    public let number: Int
+
+    public init(url: String, repo: String, number: Int) {
+        self.url = url
+        self.repo = repo
+        self.number = number
+    }
+
+    /// Only https GitHub links are ever opened.
+    public var webURL: URL? {
+        guard url.hasPrefix("https://github.com/") else { return nil }
+        return URL(string: url)
     }
 }
 

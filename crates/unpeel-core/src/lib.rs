@@ -96,6 +96,8 @@ pub mod program_status;
 #[cfg(feature = "native-host")]
 pub mod pty_core;
 #[cfg(feature = "native-host")]
+pub mod pull_request;
+#[cfg(feature = "native-host")]
 pub mod screen_activity;
 
 pub mod relay_connection;

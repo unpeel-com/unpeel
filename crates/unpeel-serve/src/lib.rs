@@ -30,6 +30,7 @@ pub mod pairing;
 pub mod platform_adapter;
 pub mod presence;
 pub mod pty_core_supervisor;
+pub mod pull_request_poller;
 pub mod relay;
 pub mod remote_streamer;
 pub mod retention;

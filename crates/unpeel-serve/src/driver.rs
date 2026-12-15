@@ -627,6 +627,7 @@ pub struct HostRuntime {
     retention: crate::retention::Retention,
     /// Delivers due session schedules (`schedule_runner.rs`).
     schedules: crate::schedule_runner::ScheduleRunner,
+    pull_requests: crate::pull_request_poller::PullRequestPoller,
     /// Last Host-wide sweep of abandoned resumable uploads.
     last_upload_sweep: Option<Instant>,
     last_activity_state_signature: Option<crate::activity_snapshot::ActivityStateSignature>,
@@ -779,6 +780,7 @@ impl HostRuntime {
             pty_core_status: None,
             retention: crate::retention::Retention::default(),
             schedules: crate::schedule_runner::ScheduleRunner::default(),
+            pull_requests: crate::pull_request_poller::PullRequestPoller::default(),
             keep_awake: crate::keep_awake::KeepAwake::default(),
             last_upload_sweep: None,
             browser_engine_rx: if browser_engine_install_enabled() {
@@ -924,6 +926,7 @@ impl HostRuntime {
             self.sweep_incomplete_uploads();
         }
         self.schedules.step(&self.model.rows, self.hook_port);
+        self.pull_requests.step(&self.model.rows);
         if self.keep_awake.due() {
             self.step_keep_awake();
         }
