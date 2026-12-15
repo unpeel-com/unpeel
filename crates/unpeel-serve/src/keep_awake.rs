@@ -9,7 +9,9 @@
 //! sleep, and closing the lid still sleeps the Mac. The `keep_awake`
 //! setting in `app-state.json` (default on) turns it off.
 
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
+#[cfg(target_os = "macos")]
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long the assertion outlives the last need, so the Mac does not drop
@@ -74,7 +76,7 @@ impl KeepAwake {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     fn holding(&self) -> bool {
         self.holder.is_some()
     }
