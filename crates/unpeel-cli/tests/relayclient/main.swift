@@ -1,4 +1,88 @@
 import Foundation
+
+// Exercise the production WebSocket client and the exact paged adapter the
+// Mac invokes through its C callback. All credentials belong to the fixture.
+func checkPagedController() async throws {
+    let setup = try JSONDecoder().decode([String: String].self, from: Data(readLine()!.utf8))
+    let credentials = RelayCredentials(
+        relayURL: URL(string: setup["url"]!)!, macID: "mac-1", relayToken: "test-token",
+        e2eKey: Data(base64Encoded: setup["key"]!)!
+    )
+    let connection = RemoteRelayConnection(credentials: credentials, deviceID: "dev1")
+    let session = setup["session"]!
+    let auth = setup["auth"]!
+    let boot = try await connection.performForPagedController(
+        request: RelayTunnelRequest(id: 1, method: "GET", path: "/mobile/bootstrap", auth: auth),
+        requiredConnectionGeneration: nil, timeout: 5
+    )
+    guard await connection.supportsOutputPush else { throw URLError(.badServerResponse) }
+    var cursor = UInt64(setup["offset"]!)!
+    @Sendable func poll(_ id: UInt64, _ cursor: UInt64, push: Bool) async throws -> Data {
+        let request = RelayTunnelRequest(
+            id: id, method: "GET", path: "/mobile/output",
+            query: ["session_id": session, "offset": String(cursor), "limit": "65536", "wait_ms": "1000"],
+            auth: auth
+        )
+        let reply: RemoteRelayTransportResponse
+        if push {
+            reply = try await connection.performForPagedController(
+                request: request, requiredConnectionGeneration: boot.connectionGeneration, timeout: 5
+            )
+        } else {
+            reply = try await connection.perform(
+                request: request, requiredConnectionGeneration: boot.connectionGeneration, timeout: 5
+            )
+        }
+        let page = try JSONSerialization.jsonObject(with: reply.response.body) as! [String: Any]
+        let data = Data(base64Encoded: page["dataBase64"] as! String)!
+        guard reply.response.id == id, page["offset"] as? UInt64 == cursor,
+              page["nextOffset"] as? UInt64 == cursor + UInt64(data.count)
+        else { throw URLError(.cannotParseResponse) }
+        return data
+    }
+    // Same PTY and socket, excluding the one-time subscription setup.
+    // Timings are diagnostic only. Correctness must hold on slow CI too.
+    var results = [String]()
+    for push in [false, true] {
+        if push {
+            let caughtUp = try await poll(35, cursor, push: true)
+            cursor += UInt64(caughtUp.count)
+        }
+        var samples = [Double]()
+        for i in 0..<10 {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let id = UInt64((push ? 40 : 10) + i * 2)
+            let body = try JSONSerialization.data(withJSONObject: ["sessionID": session, "data": String(i)])
+            let from = cursor
+            async let echo = poll(id, from, push: push)
+            let write = try await connection.performForPagedController(
+                request: RelayTunnelRequest(id: id + 1, method: "POST", path: "/mobile/write",
+                                            auth: auth, contentType: "application/json", body: body),
+                requiredConnectionGeneration: boot.connectionGeneration, timeout: 5
+            )
+            let data = try await echo
+            guard write.response.status == 200, data == Data(String(i).utf8) else {
+                throw URLError(.cannotDecodeContentData)
+            }
+            cursor += UInt64(data.count)
+            samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+        }
+        let sorted = samples.sorted()
+        let median = (sorted[4] + sorted[5]) / 2
+        results.append((push ? "push" : "poll") + String(format: " %.2f ms", median))
+    }
+    await connection.close()
+    print("10 echoes each, medians " + results.joined(separator: ", "))
+}
+
+if CommandLine.arguments.contains("--paged") {
+    do { try await checkPagedController() } catch {
+        print("Paged Controller failed: \(error)")
+        exit(1)
+    }
+    exit(0)
+}
+
 setbuf(stdout, nil)
 // Phone-crypto oracle: line-JSON on stdin/stdout, SHIPPED RelayProtocol.
 var e2e = Data(); var dev = ""; var eph: RelayHandshake.EphemeralKeyPair?

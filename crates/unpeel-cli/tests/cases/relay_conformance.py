@@ -10,7 +10,7 @@ this Host through a stand-in relay — builds the shipped Swift sources from
 clients/shared/UnpeelShared and needs an Apple toolchain (CryptoKit). It is
 skipped here with a NOTE unless UNPEEL_RELAY_SWIFT_ORACLE=1 is set."""
 
-import sys, os, json, socket, base64, hashlib, struct, subprocess, time, threading, shutil
+import sys, os, json, select, socket, base64, hashlib, struct, subprocess, time, threading, shutil
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from harness import run, REPO  # noqa: E402
@@ -50,6 +50,9 @@ def build_oracle(dest):
     if not shutil.which("swiftc"):
         return None
     sources = [os.path.join(TESTS, "relayclient", "main.swift"),
+               os.path.join(SHARED, "RemoteBrowserLive.swift"),
+               os.path.join(SHARED, "RemoteControlProtocol.swift"),
+               os.path.join(SHARED, "RemoteRelayConnection.swift"),
                os.path.join(SHARED, "RelayProtocol.swift")]
     if not all(os.path.exists(s) for s in sources):
         return None
@@ -96,12 +99,20 @@ def body(case):
     relay_port = srv.getsockname()[1]
     state = {}
     def ws_recv(c):
-        h = c.recv(2); ln = h[1] & 0x7f; off = 0
-        if ln == 126: ln = struct.unpack(">H", c.recv(2))[0]
-        elif ln == 127: ln = struct.unpack(">Q", c.recv(8))[0]
-        mask = c.recv(4) if h[1] & 0x80 else b""
-        p = b""
-        while len(p) < ln: p += c.recv(ln - len(p))
+        def exact(length):
+            data = bytearray()
+            while len(data) < length:
+                part = c.recv(length - len(data))
+                if not part:
+                    raise EOFError("websocket closed")
+                data.extend(part)
+            return bytes(data)
+        h = exact(2)
+        ln = h[1] & 0x7f
+        if ln == 126: ln = struct.unpack(">H", exact(2))[0]
+        elif ln == 127: ln = struct.unpack(">Q", exact(8))[0]
+        mask = exact(4) if h[1] & 0x80 else b""
+        p = exact(ln)
         if mask: p = bytes(b ^ mask[i % 4] for i, b in enumerate(p))
         return h[0] & 0x0f, p
     def ws_send(c, p, op=0x2):
@@ -140,6 +151,7 @@ def body(case):
                hello[0] == 1 and h["devices"][0]["deviceID"] == "dev1"
                and h["devices"][0]["tokenHash"] == "ab" * 32, str(h)[:120])
 
+    executable = oracle
     oracle = subprocess.Popen([oracle], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True, bufsize=1)
     def ask(o):
@@ -187,14 +199,14 @@ def body(case):
     output_offset = os.path.getsize(output_path)
 
     def seal(request_id, method, path, query=None, body_bytes=None,
-             request_content_type=None):
+             request_content_type=None, auth=authorization):
         request = {
             "op": "seal",
             "id": request_id,
             "method": method,
             "path": path,
             "query": query or {},
-            "auth": authorization,
+            "auth": auth,
         }
         if body_bytes is not None:
             request["bodyB64"] = base64.b64encode(body_bytes).decode()
@@ -501,7 +513,126 @@ def body(case):
         str((first_create_response, first_create_body,
              replay_create_response, replay_create_body, created_manifest))[:360],
     )
+    case.check("Link advertises output subscriptions",
+               "session.output.relay" in inner["hostProtocol"]["capabilities"])
+    subscription = {"session_id": created_id,
+                    "subscription_id": "11111111-2222-4333-8444-555555555555"}
+    def receive():
+        return open_response(host_data())
+
+    send_phone_payload(seal(100, "GET", "/relay/output-stream",
+                            query=dict(subscription, credit="4"), auth="Bearer invalid"))
+    case.check("a Link handshake alone cannot authorize terminal output",
+               receive().get("status") == 401)
+    send_phone_payload(seal(101, "GET", "/relay/output-stream",
+                            query=dict(subscription, credit=str(512 * 1024 + 1))))
+    case.check("a subscription cannot exceed the live window", receive().get("status") == 400)
+    send_phone_payload(seal(12, "GET", "/relay/output-stream",
+                            query=dict(subscription, credit="4")))
+    ack = receive()
+    first = receive()
+    case.check("subscription ack precedes the complete VT bootstrap",
+               ack["status"] == 200 and ack["id"] == 12
+               and json.loads(base64.b64decode(ack["bodyB64"]))["subscription_id"]
+               == subscription["subscription_id"]
+               and first.get("subscriptionID") == subscription["subscription_id"]
+               and first.get("bootstrap", {}).get("final") is True
+               and first["bootstrap"]["uncompressedBytes"] == len(base64.b64decode(first["dataB64"])),
+               str(first)[:180])
+    start = first["bootstrap"]["endOffset"]
+    typed = "abcdefgh"
+    send_phone_payload(seal(13, "POST", "/mobile/write",
+                            body_bytes=json.dumps({"sessionID": created_id, "data": typed}).encode(),
+                            request_content_type="application/json"))
+    def until_reply_and_bytes(request_id, count, cursor):
+        reply, data = None, b""
+        while reply is None or len(data) < count:
+            frame = receive()
+            if "id" in frame:
+                case.check("write or credit reply is correlated",
+                           frame["id"] == request_id and frame["status"] == 200)
+                reply = frame
+                continue
+            case.check("push follows the exact journal cursor",
+                       frame.get("subscriptionID") == subscription["subscription_id"]
+                       and frame["offset"] == cursor + len(data) and not frame.get("event"),
+                       str(frame)[:180])
+            data += base64.b64decode(frame["dataB64"])
+        return data
+    data = until_reply_and_bytes(13, 4, start)
+    case.check("the live PTY echo respects the four-byte window", data == b"abcd", str(data))
+    stale = dict(subscription, subscription_id="99999999-2222-4333-8444-555555555555")
+    send_phone_payload(seal(102, "POST", "/relay/output-credit", query=dict(stale, bytes="4")))
+    case.check("stale credit cannot release queued output", receive().get("status") == 409)
+    send_phone_payload(seal(14, "POST", "/relay/output-stream-stop", query=stale))
+    case.check("stale stop cannot retire a newer subscriber", receive().get("id") == 14)
+    send_phone_payload(seal(15, "POST", "/relay/output-credit", query=dict(subscription, bytes="4")))
+    data += until_reply_and_bytes(15, 4, start + 4)
+    case.check("credit resumes without loss or duplication", data == typed.encode(), str(data))
+    send_phone_payload(seal(16, "POST", "/relay/output-stream-stop", query=subscription))
+    case.check("the live stream stops independently of Link", receive().get("id") == 16)
+    while os.path.getsize(home.path("app-sessions", created_id, "output.bin")) < start + 8:
+        if time.monotonic() > create_deadline:
+            raise TimeoutError("live echo did not reach journal")
+        time.sleep(0.01)
+    send_phone_payload(seal(17, "GET", "/relay/output-stream",
+                            query=dict(stale, offset=str(start + 4), credit="1024")))
+    case.check("resume is acknowledged", receive().get("id") == 17)
+    replay = receive()
+    case.check("reconnect replays only the missing suffix",
+               replay.get("subscriptionID") == stale["subscription_id"]
+               and replay["offset"] == start + 4 and base64.b64decode(replay["dataB64"]) == b"efgh",
+               str(replay)[:180])
     oracle.kill()
+    oracle.wait()
+
+    # Replace the crypto oracle with a real URLSession WebSocket Controller
+    # on connection 8. The stand-in only forwards opaque bytes. No cloud login.
+    ws_send(c, bytes([3]) + struct.pack(">I", 7))
+    paged = subprocess.Popen([executable, "--paged"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    paged.stdin.write(json.dumps({"url": f"ws://127.0.0.1:{relay_port}", "session": created_id,
+                                  "offset": str(start + 8), "auth": authorization,
+                                  "key": base64.b64encode(e2e).decode()}) + "\n")
+    paged.stdin.close()
+    srv.settimeout(10)
+    c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    client, _ = srv.accept()
+    with client:
+        client.settimeout(10)
+        client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        head = b""
+        while b"\r\n\r\n" not in head:
+            part = client.recv(4096)
+            if not part: raise EOFError("client closed during upgrade")
+            head += part
+        key = next(line.split(b":", 1)[1].strip() for line in head.splitlines()
+                   if line.lower().startswith(b"sec-websocket-key:"))
+        accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+        client.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                       b"Connection: Upgrade\r\nSec-WebSocket-Protocol: unpeel-relay\r\n"
+                       b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+        deadline = time.monotonic() + 20
+        while paged.poll() is None and time.monotonic() < deadline:
+            ready, _, _ = select.select([client, c], [], [], 0.25)
+            try:
+                for source in ready:
+                    op, payload = ws_recv(source)
+                    if op == 9:
+                        ws_send(source, payload, 10)
+                    elif op == 8:
+                        raise EOFError()
+                    elif op == 2 and source is client:
+                        ws_send(c, bytes([4]) + struct.pack(">I", 8) + b"\x04dev1" + payload)
+                    elif op == 2 and payload.startswith(bytes([2]) + struct.pack(">I", 8)):
+                        ws_send(client, payload[5:])
+            except (EOFError, ConnectionError):
+                break
+    status = paged.wait(timeout=10)
+    report = paged.stdout.read().strip()
+    case.check("the Mac paged adapter follows live encrypted PTY echoes", status == 0, report[:400])
+    if status == 0:
+        case.note("Loopback Swift Controller through the stand-in relay: " + report)
     case.check("done", True)
 
 

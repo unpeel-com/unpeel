@@ -284,6 +284,7 @@ pub enum ReceiveOutcome {
 /// A connected host uplink socket. Reads yield relay protocol frames;
 /// writes are WS-masked as RFC 6455 requires of clients.
 pub struct RelaySocket {
+    wake: Option<std::os::unix::net::UnixStream>,
     transport: Transport,
     buffer: Vec<u8>,
 }
@@ -296,6 +297,7 @@ impl RelaySocket {
     #[doc(hidden)]
     pub fn plain_for_tests(stream: TcpStream) -> Self {
         Self {
+            wake: None,
             transport: Transport::Plain(stream),
             buffer: Vec::new(),
         }
@@ -472,12 +474,58 @@ fn connect_upgrade(
     check_cancelled()?;
 
     Ok(RelaySocket {
+        wake: None,
         transport,
         buffer: head[split..].to_vec(),
     })
 }
 
 impl RelaySocket {
+    /// Let the single socket owner sleep until either network input or
+    /// locally queued work arrives. The writer signals *after* enqueueing.
+    pub fn set_wake_reader(&mut self, reader: std::os::unix::net::UnixStream) {
+        self.wake = Some(reader);
+    }
+
+    /// Returns false on wake or timeout. Leave partial WebSocket bytes in
+    /// self.buffer and partial TLS records in rustls across either event.
+    fn wait_readable(&mut self, timeout: Duration) -> Result<bool, String> {
+        use std::os::fd::AsRawFd;
+        let Some(wake) = self.wake.as_mut() else {
+            return Ok(true);
+        };
+        let socket = match &self.transport {
+            Transport::Tls(tls) => tls.get_ref(),
+            Transport::Plain(tcp) => tcp,
+        };
+        let mut fds = [socket.as_raw_fd(), wake.as_raw_fd()].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        // SAFETY: both descriptors remain borrowed for this call and fds
+        // is a writable array of exactly two pollfd entries.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout.as_millis().max(1) as i32) };
+        if n < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                return Ok(false);
+            }
+            return Err(format!("relay poll: {error}"));
+        }
+        // If both are ready, service the network first and leave the wake
+        // pending. A partial TLS record or WebSocket frame can immediately
+        // re-enter poll before the owner gets to drain its outgoing queue.
+        if fds[1].revents != 0 && fds[0].revents == 0 {
+            match wake.read(&mut [0; 4096]) {
+                Ok(0) => return Err("relay wake pipe closed".into()),
+                Err(e) => return Err(format!("relay wake read: {e}")),
+                Ok(_) => {}
+            }
+        }
+        Ok(fds[0].revents != 0)
+    }
+
     /// Send one binary WS frame, client-masked.
     pub fn send(&mut self, payload: &[u8]) -> Result<(), String> {
         self.send_opcode(0x2, payload)
@@ -571,6 +619,49 @@ impl RelaySocket {
                 return Ok(false);
             }
             let remaining = deadline.saturating_duration_since(now);
+            if self.wake.is_some() {
+                // A TLS record can contain several frames. Drain plaintext
+                // already decoded by rustls before waiting for another packet.
+                if let Transport::Tls(tls) = &mut self.transport {
+                    match tls.conn.reader().read(&mut chunk) {
+                        Ok(0) => return Err("relay socket ended".into()),
+                        Ok(n) => {
+                            self.buffer.extend_from_slice(&chunk[..n]);
+                            continue;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                        Err(e) => return Err(format!("relay TLS read: {e}")),
+                    }
+                }
+                if !self.wait_readable(remaining.min(Duration::from_millis(100)))? {
+                    return Ok(false);
+                }
+                if let Transport::Tls(tls) = &mut self.transport {
+                    // Read just one network fragment. StreamOwned::read may
+                    // block on a second fragment and miss a local wake.
+                    let n = tls
+                        .conn
+                        .read_tls(&mut tls.sock)
+                        .map_err(|e| format!("relay TLS read: {e}"))?;
+                    if n == 0 {
+                        return Err("relay socket ended".into());
+                    }
+                    tls.conn
+                        .process_new_packets()
+                        .map_err(|e| format!("relay TLS: {e}"))?;
+                    while tls.conn.wants_write() {
+                        if tls
+                            .conn
+                            .write_tls(&mut tls.sock)
+                            .map_err(|e| format!("relay TLS write: {e}"))?
+                            == 0
+                        {
+                            return Err("relay TLS write stalled".into());
+                        }
+                    }
+                    continue;
+                }
+            }
             self.transport
                 .set_read_timeout(Some(remaining.min(Duration::from_millis(100))))
                 .map_err(|e| format!("set relay read timeout: {e}"))?;
@@ -650,11 +741,120 @@ mod tests {
         let (server, _) = listener.accept().expect("accept test relay");
         (
             RelaySocket {
+                wake: None,
                 transport: Transport::Plain(client),
                 buffer: Vec::new(),
             },
             server,
         )
+    }
+
+    #[test]
+    fn simultaneous_socket_readiness_preserves_the_local_wake() {
+        let (mut socket, mut peer) = socket_pair();
+        let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        socket.set_wake_reader(reader);
+        peer.write_all(&[0x82]).unwrap();
+        assert!(socket.wait_readable(Duration::from_secs(1)).unwrap());
+        writer.write_all(&[1]).unwrap();
+        assert!(socket.wait_readable(Duration::from_secs(1)).unwrap());
+        let mut byte = [0];
+        socket.wake.as_mut().unwrap().set_nonblocking(true).unwrap();
+        socket.wake.as_mut().unwrap().read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [1]);
+    }
+
+    #[test]
+    fn local_wake_interrupts_receive_and_preserves_partial_frame() {
+        let (mut socket, mut peer) = socket_pair();
+        let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        socket.set_wake_reader(reader);
+        let frame = server_frame(b"split frame");
+        peer.write_all(&frame[..3]).unwrap();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            writer.write_all(&[1]).unwrap();
+            writer
+        });
+        let start = std::time::Instant::now();
+        assert_eq!(
+            socket.receive_timeout(Duration::from_secs(2)).unwrap(),
+            ReceiveOutcome::Idle
+        );
+        let _writer = worker.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        peer.write_all(&frame[3..]).unwrap();
+        assert_eq!(socket.receive().unwrap(), b"split frame");
+    }
+
+    #[test]
+    fn wakeable_tls_reads_keep_both_buffered_and_fragmented_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let material = crate::remote_server::ensure_tls_material_in(dir.path()).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(material.certs[0].clone()).unwrap();
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let server = rustls::ServerConnection::new(
+            crate::remote_server::build_tls_config(material).unwrap(),
+        )
+        .unwrap();
+        let (mut socket, peer) = socket_pair();
+        let Transport::Plain(mut tcp) = socket.transport else {
+            unreachable!()
+        };
+        tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut client =
+            rustls::ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap())
+                .unwrap();
+        let (reader, mut wake) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut tls = rustls::StreamOwned::new(server, peer);
+            let mut frames = server_frame(b"one");
+            frames.extend(server_frame(b"two"));
+            tls.write_all(&frames).unwrap();
+            tls.flush().unwrap();
+            rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            // Split a TLS record after its header. A blocking read for the
+            // remaining bytes would strand the locally queued response.
+            tls.conn
+                .writer()
+                .write_all(&server_frame(b"three"))
+                .unwrap();
+            let mut record = Vec::new();
+            tls.conn.write_tls(&mut record).unwrap();
+            tls.sock.write_all(&record[..6]).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            wake.write_all(&[1]).unwrap();
+            rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            tls.sock.write_all(&record[6..]).unwrap();
+            (tls, wake)
+        });
+        client.complete_io(&mut tcp).unwrap();
+        socket.transport = Transport::Tls(Box::new(rustls::StreamOwned::new(client, tcp)));
+        socket.set_wake_reader(reader);
+        assert_eq!(
+            socket.receive_timeout(Duration::from_secs(2)).unwrap(),
+            ReceiveOutcome::Message(b"one".to_vec())
+        );
+        assert_eq!(
+            socket.receive_timeout(Duration::from_secs(2)).unwrap(),
+            ReceiveOutcome::Message(b"two".to_vec())
+        );
+        tx.send(()).unwrap();
+        assert_eq!(
+            socket.receive_timeout(Duration::from_secs(2)).unwrap(),
+            ReceiveOutcome::Idle
+        );
+        tx.send(()).unwrap();
+        let _peer = worker.join().unwrap();
+        assert_eq!(
+            socket.receive_timeout(Duration::from_secs(2)).unwrap(),
+            ReceiveOutcome::Message(b"three".to_vec())
+        );
     }
 
     fn server_frame(payload: &[u8]) -> Vec<u8> {

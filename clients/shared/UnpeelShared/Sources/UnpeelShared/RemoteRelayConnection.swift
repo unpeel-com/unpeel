@@ -90,6 +90,9 @@ public actor RemoteRelayConnection {
     private var connectionTask: Task<EstablishedConnection, Error>?
     private var connectionGeneration: UInt64 = 0
     private var nextRequestID: UInt64 = 0
+    private var streamID: UInt64 = .max
+    private var feeds: [String: PageFeed] = [:]
+    public private(set) var supportsOutputPush = false
     private var pending: [UInt64: CheckedContinuation<RelayTunnelResponse, Error>] = [:]
     /// When the current socket last proved the transport alive (any inbound
     /// frame or an answered keepalive pong). A connection can look installed
@@ -159,6 +162,26 @@ public actor RemoteRelayConnection {
         timeout: TimeInterval
     ) async throws -> RemoteRelayTransportResponse {
         nextRequestID = max(nextRequestID, request.id)
+        let result = try await exchange(
+            request: request, requiredConnectionGeneration: requiredConnectionGeneration, timeout: timeout
+        )
+        if request.path == "/mobile/bootstrap", result.response.status == 200,
+           result.connectionGeneration == connectionGeneration {
+            struct Capabilities: Decodable { let hostProtocol: RemoteHostProtocolDescriptor? }
+            let descriptor = try? JSONDecoder().decode(Capabilities.self, from: result.response.body).hostProtocol
+            supportsOutputPush = descriptor?.supports(RemoteControlProtocol.relayOutputCapability) == true
+            if !supportsOutputPush {
+                for session in Array(feeds.keys) { removeFeed(session) }
+            }
+        }
+        return result
+    }
+
+    private func exchange(
+        request: RelayTunnelRequest,
+        requiredConnectionGeneration: UInt64?,
+        timeout: TimeInterval
+    ) async throws -> RemoteRelayTransportResponse {
         // Measure the complete JSON/base64 envelope before connecting or
         // sealing. An oversized local request must not burn a crypto counter
         // or tear down an otherwise healthy relay connection.
@@ -288,6 +311,8 @@ public actor RemoteRelayConnection {
 
     private func teardown(error: Error) {
         connectionGeneration &+= 1
+        supportsOutputPush = false
+        for session in Array(feeds.keys) { removeFeed(session, sendStop: false) }
         connectionTask?.cancel()
         connectionTask = nil
         socket?.cancel(with: .goingAway, reason: nil)
@@ -558,6 +583,7 @@ public actor RemoteRelayConnection {
             return
         }
         if let push = try? JSONDecoder().decode(RelayStreamPush.self, from: plaintext) {
+            receivePage(push)
             pushContinuation?.yield(push)
         }
     }
@@ -597,5 +623,221 @@ public actor RemoteRelayConnection {
             throw URLError(.secureConnectionFailed)
         }
         return Data(bytes)
+    }
+}
+
+// MARK: - Generation-bound output for paged Controllers
+
+/// Adapt a continuous stream to the exact journal pages the Rust Controller
+/// already stages, feeds and commits. A discard or reset can request an
+/// earlier offset at any time. Never infer the renderer's committed cursor.
+struct RelayPageBuffer {
+    static let window = 384 * 1024
+    let id: String
+    private(set) var offset: UInt64
+    private var bytes = Data()
+    private var emptyFrames = 0
+
+    init(id: String, offset: UInt64) {
+        self.id = id
+        self.offset = offset
+    }
+
+    mutating func append(_ frame: RelayStreamPush) -> Bool {
+        guard frame.subscriptionID == id, frame.event == nil, frame.bootstrap == nil,
+              frame.rebased != true, frame.offset >= offset,
+              frame.offset - offset == UInt64(bytes.count),
+              let encoded = frame.dataB64, let payload = Data(base64Encoded: encoded),
+              payload.count <= Self.window - bytes.count,
+              UInt64(payload.count) <= UInt64.max - frame.offset
+        else { return false }
+        if payload.isEmpty { emptyFrames += 1 }
+        bytes.append(payload)
+        return true
+    }
+
+    var ready: Bool { !bytes.isEmpty || emptyFrames > 0 }
+
+    mutating func take(limit: Int) -> (page: Data, credit: Int) {
+        let count = min(limit, bytes.count)
+        let page = Data(bytes.prefix(count))
+        bytes.removeFirst(count)
+        offset += UInt64(count)
+        let credit = count + emptyFrames
+        emptyFrames = 0
+        return (page, credit)
+    }
+}
+
+extension RemoteRelayConnection {
+    /// Only touched on this actor. The stream exists for one socket
+    /// generation and one renderer's exact offset sequence.
+    private final class PageFeed {
+        var buffer: RelayPageBuffer
+        let auth: String
+        var reader: CheckedContinuation<Void, Never>?
+        var reading = false
+        var lastFrame = ContinuousClock.now
+        var lastRead = ContinuousClock.now
+
+        init(offset: UInt64, auth: String) {
+            buffer = RelayPageBuffer(id: UUID().uuidString.lowercased(), offset: offset)
+            self.auth = auth
+        }
+
+        func wake() {
+            let pending = reader
+            reader = nil
+            pending?.resume()
+        }
+    }
+
+    private func removeFeed(_ session: String, sendStop: Bool = true) {
+        guard let feed = feeds.removeValue(forKey: session) else { return }
+        feed.wake()
+        if sendStop {
+            control(session, feed: feed, path: RelayStreamPaths.unsubscribe)
+        }
+    }
+
+    private func receivePage(_ frame: RelayStreamPush) {
+        guard let feed = feeds[frame.stream], frame.subscriptionID == feed.buffer.id else { return }
+        guard feed.buffer.append(frame) else {
+            removeFeed(frame.stream, sendStop: frame.event == nil)
+            return
+        }
+        feed.lastFrame = .now
+        feed.wake()
+    }
+
+    // Rust assigns ascending request ids. Subscription controls use a
+    // separate descending sequence, never advancing the phone's id counter.
+    private func streamRequest(_ session: String, feed: PageFeed, path: String, bytes: Int? = nil) -> RelayTunnelRequest {
+        streamID -= 1
+        var query = ["session_id": session, RelayStreamPaths.subscriptionIDQuery: feed.buffer.id]
+        if path == RelayStreamPaths.subscribe {
+            query["offset"] = String(feed.buffer.offset)
+            query["credit"] = String(RelayPageBuffer.window)
+        }
+        if let bytes { query["bytes"] = String(bytes) }
+        return RelayTunnelRequest(
+            id: streamID, method: path == RelayStreamPaths.subscribe ? "GET" : "POST",
+            path: path, query: query, auth: feed.auth
+        )
+    }
+
+    private func control(_ session: String, feed: PageFeed, path: String, bytes: Int? = nil) {
+        let request = streamRequest(session, feed: feed, path: path, bytes: bytes)
+        let generation = connectionGeneration
+        let id = feed.buffer.id
+        Task {
+            let result = try? await exchange(
+                request: request, requiredConnectionGeneration: generation, timeout: 5
+            )
+            if result?.response.status != 200, feeds[session]?.buffer.id == id {
+                removeFeed(session)
+            }
+        }
+    }
+
+    /// The first page still uses the existing snapshot contract. Once the
+    /// renderer has a cursor, all subsequent pages can be local buffer reads.
+    public func performForPagedController(
+        request: RelayTunnelRequest, requiredConnectionGeneration: UInt64?, timeout: TimeInterval
+    ) async throws -> RemoteRelayTransportResponse {
+        if supportsOutputPush, let generation = requiredConnectionGeneration,
+           generation == connectionGeneration, request.method == "GET", request.path == "/mobile/output",
+           let session = request.query["session_id"], let auth = request.auth {
+            if let cursor = request.query["offset"].flatMap(UInt64.init),
+               let limit = request.query["limit"].flatMap(Int.init), limit > 0,
+               let wait = request.query["wait_ms"].flatMap(Int.init), wait > 0,
+               let page = try await readPage(
+                   session, auth: auth, cursor: cursor, limit: limit,
+                   wait: min(wait, 1000), generation: generation, timeout: timeout
+               ) {
+                return RemoteRelayTransportResponse(
+                    response: RelayTunnelResponse(id: request.id, status: 200, body: page),
+                    connectionGeneration: generation
+                )
+            } else if request.query["offset"] == nil {
+                removeFeed(session)
+            }
+        }
+        return try await perform(
+            request: request, requiredConnectionGeneration: requiredConnectionGeneration, timeout: timeout
+        )
+    }
+
+    private func readPage(
+        _ session: String, auth: String, cursor: UInt64, limit: Int,
+        wait: Int, generation: UInt64, timeout: TimeInterval
+    ) async throws -> Data? {
+        if let old = feeds[session], old.buffer.offset != cursor || old.auth != auth || old.reading {
+            removeFeed(session)
+        }
+        let feed: PageFeed
+        if let current = feeds[session] {
+            feed = current
+            feed.reading = true
+        } else {
+            feed = PageFeed(offset: cursor, auth: auth)
+            feeds[session] = feed
+            feed.reading = true
+            let subscribe = streamRequest(session, feed: feed, path: RelayStreamPaths.subscribe)
+            let ack: RemoteRelayTransportResponse
+            do {
+                ack = try await exchange(
+                    request: subscribe, requiredConnectionGeneration: generation, timeout: min(timeout, 5)
+                )
+            } catch {
+                if feeds[session] === feed { removeFeed(session) }
+                throw error
+            }
+            guard feeds[session] === feed else { return nil }
+            guard ack.response.status == 200,
+                  let body = try? JSONDecoder().decode([String: String].self, from: ack.response.body),
+                  body[RelayStreamPaths.subscriptionIDQuery] == feed.buffer.id else {
+                removeFeed(session)
+                return nil
+            }
+            // A pane can disappear without a final page request. Release
+            // the subscription even if no more output arrives.
+            let id = feed.buffer.id
+            Task { [weak self] in
+                while true {
+                    try? await Task.sleep(for: .seconds(3))
+                    guard let self, await self.keepFeed(session, id: id) else { return }
+                }
+            }
+        }
+        defer { feed.reading = false }
+        feed.lastRead = .now
+        if !feed.buffer.ready {
+            let id = feed.buffer.id
+            let timer = Task {
+                do { try await Task.sleep(for: .milliseconds(wait)) } catch { return }
+                if let waiting = feeds[session], waiting.buffer.id == id { waiting.wake() }
+            }
+            await withCheckedContinuation { feed.reader = $0 }
+            timer.cancel()
+        }
+        guard connectionGeneration == generation else { throw RemoteRelayConnectionError.generationChanged }
+        guard feeds[session] === feed else { return nil }
+        let (data, credit) = feed.buffer.take(limit: limit)
+        if credit > 0 { control(session, feed: feed, path: RelayStreamPaths.credit, bytes: credit) }
+        return try JSONSerialization.data(withJSONObject: [
+            "sessionID": session, "offset": cursor, "nextOffset": feed.buffer.offset,
+            "dataBase64": data.base64EncodedString(), "truncated": false,
+            "capturedAtUnixMs": Int64(Date().timeIntervalSince1970 * 1000)
+        ])
+    }
+
+    private func keepFeed(_ session: String, id: String) -> Bool {
+        guard let feed = feeds[session], feed.buffer.id == id else { return false }
+        if feed.lastRead.duration(to: .now) > .seconds(3) || feed.lastFrame.duration(to: .now) > .seconds(12) {
+            removeFeed(session)
+            return false
+        }
+        return true
     }
 }

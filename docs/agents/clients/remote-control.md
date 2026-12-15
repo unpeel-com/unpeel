@@ -216,6 +216,35 @@ the same Link socket. One relay owner still performs every E2E open/seal and
 WebSocket send in order. A full dispatch queue yields a correlated `503`, and
 results from a superseded connection generation are discarded after reconnect.
 
+### Link terminal streaming
+
+A Host advertising `session.output.relay` accepts `GET /relay/output-stream`
+inside the encrypted tunnel. The relay service still forwards opaque frames.
+Each subscription belongs to one device, connection, Session and subscription
+UUID. Replacing a subscription drops its queued output. Stop and credit messages
+for the previous UUID cannot affect the new one. The Host rechecks device
+authorization before sending and seals every frame on the socket owner.
+
+For a fresh iOS attach the Host sends the resident VT in bounded identity
+chunks. A resume starts at the renderer's absolute journal offset. The Mac
+uses the existing snapshot read for the first page, then the shared Swift
+transport supplies subsequent pages from pushed bytes. The Rust backend
+still owns the committed cursor. A discard or rewind requests the exact
+cursor again. A missing capability or a broken stream leaves the ordinary
+`session.output.read` path available.
+
+Readers catch up from the journal before subscribing to the live PTY at
+its tail. They run outside the request pool. Output and completed requests
+wake the socket owner through a local pipe. A pane can hold up to 512 KiB
+of live credit and the Host limits readers to eight per connection and 32
+in total. Empty frames report grid changes or maintain viewer presence
+through returned credit. Missing credit expires the stream.
+
+Run `UNPEEL_RELAY_SWIFT_ORACLE=1 crates/unpeel-cli/tests/run.sh -v relay_conformance`
+on macOS to test the encrypted path through a local stand-in relay. The
+diagnostic compares ten journal polls and ten pushed echoes against the
+same PTY. It excludes screen rendering, WAN latency and cold attach.
+
 ### SSH stdio Host gateway
 
 `unpeel-host __remote_stdio__` is the free, accountless Host-side transport

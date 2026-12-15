@@ -127,7 +127,7 @@ private func nativeRelayRequestCallback(
     let expected = requiredGeneration == 0 ? nil : requiredGeneration
     Task.detached(priority: .userInitiated) {
         do {
-            let response = try await connection.perform(
+            let response = try await connection.performForPagedController(
                 request: request,
                 requiredConnectionGeneration: expected,
                 timeout: timeout

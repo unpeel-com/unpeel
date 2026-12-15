@@ -2,13 +2,19 @@
   "schemaVersion": 1,
   "protocol": {
     "major": 1,
-    "minor": 29,
+    "minor": 30,
     "compatibility": {
       "major": "must-match",
       "minor": "additive",
       "unknownCapabilities": "ignore"
     },
     "history": [
+      {
+        "minor": 30,
+        "release": "unreleased",
+        "summary": "Link terminal output over the encrypted connection. GET /relay/output-stream takes session_id, subscription_id (UUID), credit (1 to 524288 bytes) and optional absolute offset. The Host acknowledges subscription_id and pushes RelayStreamPush frames bound to that subscription. A fresh subscription starts with an identity VT bootstrap outside the credit window. POST /relay/output-credit returns bytes (at least 1 per incremental frame), POST /relay/output-stream-stop ends that exact subscription. Both take session_id and subscription_id. Ended streams resume with session.output.read.",
+        "capabilities": ["session.output.relay"]
+      },
       {
         "minor": 29,
         "release": "0.8.1",
@@ -340,6 +346,13 @@
       "id": "session.output.subscribe",
       "method": "WSS",
       "path": "/api/sessions/{id}/stream",
+      "native": true,
+      "tui": true
+    },
+    {
+      "id": "session.output.relay",
+      "method": "WSS",
+      "path": "/relay/output-stream",
       "native": true,
       "tui": true
     },

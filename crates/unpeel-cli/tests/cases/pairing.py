@@ -35,6 +35,7 @@ def build_pairclient(destination):
         return None
     sources = [
         os.path.join(TESTS, "pairclient", "main.swift"),
+        os.path.join(SHARED, "RemoteBrowserLive.swift"),
         os.path.join(SHARED, "RemoteControlProtocol.swift"),
         os.path.join(SHARED, "RelayProtocol.swift"),
     ]
@@ -46,7 +47,9 @@ def build_pairclient(destination):
         ["swiftc", "-O", "-o", binary, *sources],
         capture_output=True, text=True, timeout=300,
     )
-    return binary if result.returncode == 0 else None
+    if result.returncode != 0:
+        raise RuntimeError((result.stderr or result.stdout).strip()[-1200:])
+    return binary
 
 
 def build_mac_pairclient(destination):
@@ -59,6 +62,7 @@ def build_mac_pairclient(destination):
     if not APPLE_SWIFT:
         return None, "Apple Swift toolchain unavailable"
     sources = [
+        os.path.join(SHARED, "RemoteBrowserLive.swift"),
         os.path.join(SHARED, "RemoteControlProtocol.swift"),
         os.path.join(SHARED, "RelayProtocol.swift"),
         os.path.join(SHARED, "RemotePairingClient.swift"),

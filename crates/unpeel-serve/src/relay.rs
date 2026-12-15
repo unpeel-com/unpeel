@@ -5,11 +5,14 @@
 //! requests after, dispatched through the exact same `handle` the LAN path
 //! uses (same auth, same routes, same responses).
 //!
-//! The `/relay/*` push-stream paths deliberately answer 404: the protocol
-//! defines that as the phone's signal to fall back to long-polling, so a
-//! tunnel-only host is fully functional, just chattier.
+//! The socket owner multiplexes terminal pushes with request completions.
+//! Only the owner seals frames, in exactly the order they reach the socket.
+
+mod output;
 
 use std::collections::HashMap;
+use std::io::Write;
+use std::os::unix::net::UnixStream;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
@@ -24,11 +27,6 @@ use crate::mobile::{MobileResizes, Request, SharedSnapshot};
 use crate::platform_adapter::PlatformAdapterHub;
 
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(200);
-/// Socket wait while a tunneled request is outstanding. Responses are sealed
-/// and sent only by the owner thread between socket reads, so this bounds
-/// how long a finished response can sit in the completion queue (it was the
-/// full 200 ms idle poll: every Link reply paid up to +200 ms, 2026-11-18).
-const DISPATCH_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Three unanswered 25-second pings means a half-open uplink should reconnect.
 const SOCKET_LIVENESS_TIMEOUT: Duration = Duration::from_secs(75);
 const DISPATCH_WORKERS: usize = 8;
@@ -48,6 +46,7 @@ struct ActiveSession {
     device_id: String,
     relay_token_hash: String,
     crypto: proto::CryptoSession,
+    streams: HashMap<String, output::Stream>,
 }
 
 struct DispatchJob {
@@ -84,10 +83,10 @@ struct DispatchPool {
     active_generation: Arc<AtomicU64>,
     /// Jobs submitted but not yet picked up by a worker.
     depth: Arc<AtomicUsize>,
-    /// Jobs submitted whose response the owner has not yet drained: counted
-    /// at submit, released by the owner when it drains the completion or by
-    /// the worker when it drops a stale job without one.
-    outstanding: Arc<AtomicUsize>,
+    wake: Arc<UnixStream>,
+    reader: UnixStream,
+    presence: Option<Arc<crate::presence::PresenceHub>>,
+    mark_read: Sender<String>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -111,7 +110,11 @@ impl DispatchPool {
         let job_receiver = Arc::new(Mutex::new(job_receiver));
         let active_generation = Arc::new(AtomicU64::new(0));
         let depth = Arc::new(AtomicUsize::new(0));
-        let outstanding = Arc::new(AtomicUsize::new(0));
+        let (reader, writer) = UnixStream::pair().expect("relay wake pipe");
+        writer
+            .set_nonblocking(true)
+            .expect("nonblocking relay wake");
+        let wake = Arc::new(writer);
         let mut workers = Vec::with_capacity(DISPATCH_WORKERS);
 
         for index in 0..DISPATCH_WORKERS {
@@ -119,7 +122,7 @@ impl DispatchPool {
             let completion_sender = completion_sender.clone();
             let active_generation = Arc::clone(&active_generation);
             let depth = Arc::clone(&depth);
-            let outstanding = Arc::clone(&outstanding);
+            let wake = Arc::clone(&wake);
             let snapshot = Arc::clone(&snapshot);
             let mark_read = mark_read.clone();
             let resizes = Arc::clone(&resizes);
@@ -147,7 +150,6 @@ impl DispatchPool {
                     if active_generation.load(Ordering::Acquire) != job.ticket.generation
                         || !owns_mobile_endpoint(expected_mobile_port)
                     {
-                        release_outstanding(&outstanding);
                         continue;
                     }
 
@@ -175,7 +177,6 @@ impl DispatchPool {
                     let (status, body) = dispatched
                         .unwrap_or_else(|_| (500, r#"{"error":"request handler failed"}"#.into()));
                     if active_generation.load(Ordering::Acquire) != job.ticket.generation {
-                        release_outstanding(&outstanding);
                         continue;
                     }
                     if completion_sender
@@ -190,6 +191,7 @@ impl DispatchPool {
                     {
                         return;
                     }
+                    notify_owner(&wake);
                 })
                 .expect("relay dispatch worker spawn");
             workers.push(worker);
@@ -201,7 +203,10 @@ impl DispatchPool {
             completions: Some(completion_receiver),
             active_generation,
             depth,
-            outstanding,
+            wake,
+            reader,
+            presence,
+            mark_read,
             workers,
         }
     }
@@ -223,49 +228,27 @@ impl DispatchPool {
         let Some(sender) = &self.jobs else {
             return Err(SubmitError::Stopped);
         };
-        match sender.try_send(job) {
-            Ok(()) => {
-                self.depth.fetch_add(1, Ordering::AcqRel);
-                self.outstanding.fetch_add(1, Ordering::AcqRel);
-                Ok(())
+        self.depth.fetch_add(1, Ordering::AcqRel);
+        sender.try_send(job).map_err(|error| {
+            self.depth.fetch_sub(1, Ordering::AcqRel);
+            match error {
+                TrySendError::Full(job) => SubmitError::Full(Box::new(job)),
+                TrySendError::Disconnected(_) => SubmitError::Stopped,
             }
-            Err(TrySendError::Full(job)) => Err(SubmitError::Full(Box::new(job))),
-            Err(TrySendError::Disconnected(_)) => Err(SubmitError::Stopped),
-        }
+        })
     }
 
     fn try_completion(&self) -> Result<DispatchCompletion, TryRecvError> {
-        let completion = self
-            .completions
+        self.completions
             .as_ref()
             .expect("dispatch pool is active")
-            .try_recv();
-        if completion.is_ok() {
-            release_outstanding(&self.outstanding);
-        }
-        completion
-    }
-
-    /// How long the owner may block on the socket before draining again.
-    fn socket_poll_interval(&self) -> Duration {
-        poll_interval_for(self.outstanding.load(Ordering::Acquire))
+            .try_recv()
     }
 }
 
-fn poll_interval_for(outstanding: usize) -> Duration {
-    if outstanding > 0 {
-        DISPATCH_POLL_INTERVAL
-    } else {
-        SOCKET_POLL_INTERVAL
-    }
-}
-
-/// Saturating release: a generation reset can never drive the count below
-/// zero and pin the owner on the short poll.
-fn release_outstanding(outstanding: &AtomicUsize) {
-    let _ = outstanding.fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-        value.checked_sub(1)
-    });
+/// The channel owns the data. A full pipe already has a pending wake.
+fn notify_owner(mut writer: &UnixStream) {
+    let _ = writer.write_all(&[1]);
 }
 
 impl Drop for DispatchPool {
@@ -620,6 +603,12 @@ fn run_once(
     if !owns_mobile_endpoint(expected_mobile_port) {
         return Ok(());
     }
+    socket.set_wake_reader(
+        dispatch_pool
+            .reader
+            .try_clone()
+            .map_err(|e| e.to_string())?,
+    );
     socket.send(&proto::encode_hello(&devices))?;
     trace(&format!("connected, announced {} device(s)", devices.len()));
     // An established, announced uplink proves the route works: a later
@@ -675,6 +664,7 @@ fn run_once(
             }
         }
         drain_completions(&mut socket, &mut sessions, dispatch_pool)?;
+        output::drain(&mut socket, &mut sessions, dispatch_pool)?;
         if since_ping.elapsed() > Duration::from_secs(25) {
             socket.send_ping()?;
             let nonce: [u8; 8] = proto::random_bytes(8).try_into().unwrap_or([0u8; 8]);
@@ -686,14 +676,11 @@ fn run_once(
                 return Err("relay DO path stopped answering heartbeats".into());
             }
         }
-        let frame = match socket.receive_timeout_cancellable(
-            dispatch_pool.socket_poll_interval(),
-            || {
-                stop.load(Ordering::Acquire)
-                    || !owns_mobile_endpoint(expected_mobile_port)
-                    || !unpeel_core::license::relay_entitlement_is_allowed(&mac_id, &entitlement)
-            },
-        )? {
+        let frame = match socket.receive_timeout_cancellable(SOCKET_POLL_INTERVAL, || {
+            stop.load(Ordering::Acquire)
+                || !owns_mobile_endpoint(expected_mobile_port)
+                || !unpeel_core::license::relay_entitlement_is_allowed(&mac_id, &entitlement)
+        })? {
             transport::ReceiveOutcome::Message(frame) => {
                 since_activity = std::time::Instant::now();
                 frame
@@ -760,6 +747,18 @@ fn run_once(
                         continue;
                     };
                     let ticket = active.ticket;
+                    if request.path.starts_with("/relay/") {
+                        let (status, body) = output::control(active, &request, dispatch_pool);
+                        send_tunnel_response(
+                            &mut socket,
+                            &mut sessions,
+                            ticket,
+                            request.id,
+                            status,
+                            &body,
+                        )?;
+                        continue;
+                    }
                     let job = DispatchJob {
                         ticket,
                         replay_namespace: Arc::clone(&replay_namespace),
@@ -853,6 +852,7 @@ fn run_once(
                             device_id: hello.device_id,
                             relay_token_hash,
                             crypto: session,
+                            streams: HashMap::new(),
                         },
                     );
                     let reply = proto::encode_host_hello(&host_salt, &host_public, &mac);
@@ -906,6 +906,15 @@ fn send_tunnel_response(
     body: &[u8],
 ) -> Result<(), String> {
     let response = proto::encode_bounded_tunnel_response(request_id, status, body);
+    send_plaintext(socket, sessions, ticket, &response)
+}
+
+fn send_plaintext(
+    socket: &mut transport::RelaySocket,
+    sessions: &mut HashMap<u32, ActiveSession>,
+    ticket: SessionTicket,
+    response: &[u8],
+) -> Result<(), String> {
     if sessions.get(&ticket.conn_id).is_some_and(|active| {
         relay_token_hash(&active.device_id).as_deref() != Some(active.relay_token_hash.as_str())
     }) {
@@ -919,7 +928,7 @@ fn send_tunnel_response(
         if active.ticket != ticket {
             return Ok(());
         }
-        match active.crypto.seal(&response) {
+        match active.crypto.seal(response) {
             Ok(sealed) => Some(sealed),
             Err(error) => {
                 trace(&format!(
@@ -988,11 +997,6 @@ fn dispatch(
     tunneled: &proto::TunnelRequest,
     context: &DispatchContext<'_>,
 ) -> (u16, String) {
-    if tunneled.path.starts_with("/relay/") {
-        // Push streaming is unimplemented here BY DESIGN for now: the
-        // protocol makes this 404 the phone's long-poll fallback signal.
-        return (404, r#"{"error":"not found"}"#.into());
-    }
     if !tunneled.path.starts_with("/mobile/") || tunneled.path == "/mobile/pair" {
         return (404, r#"{"error":"not found"}"#.into());
     }
@@ -1128,20 +1132,6 @@ mod tests {
         let counts = gate.inner.lock().unwrap();
         assert_eq!(counts.total, 0);
         assert!(counts.per_connection.is_empty());
-    }
-
-    #[test]
-    fn outstanding_requests_shorten_the_socket_wait() {
-        assert_eq!(poll_interval_for(0), SOCKET_POLL_INTERVAL);
-        assert_eq!(poll_interval_for(1), DISPATCH_POLL_INTERVAL);
-        assert!(DISPATCH_POLL_INTERVAL <= Duration::from_millis(20));
-
-        let outstanding = AtomicUsize::new(1);
-        release_outstanding(&outstanding);
-        assert_eq!(outstanding.load(Ordering::Acquire), 0);
-        // A stray extra release never wraps and pins the short poll.
-        release_outstanding(&outstanding);
-        assert_eq!(outstanding.load(Ordering::Acquire), 0);
     }
 
     #[test]

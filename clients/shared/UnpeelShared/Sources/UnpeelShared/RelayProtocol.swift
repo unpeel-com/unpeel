@@ -402,13 +402,9 @@ public struct RelayTunnelResponse: Codable, Equatable, Sendable {
 
 // MARK: - Relay output push (host→phone terminal stream)
 
-/// Paths for the relay-only output stream, intercepted by the Mac's relay
-/// uplink BEFORE the tunneled `/mobile/*` pipeline. Subscribing turns the
-/// tunnel from request/response polling into host push: the Mac streams
-/// output frames as they are produced, so cellular latency is one-way
-/// instead of a full round-trip per update. Deliberately outside
-/// `/mobile/`: an older Mac's tunnel pipeline 404s the subscribe, which is
-/// the phone's signal to fall back to long-polling.
+/// Encrypted terminal stream controls, handled by the Host uplink.
+/// Controllers subscribe when bootstrap advertises `session.output.relay`.
+/// Earlier Hosts continue to serve output through the paged read route.
 public enum RelayStreamPaths {
     public static let subscribe = "/relay/output-stream"
     public static let credit = "/relay/output-credit"
@@ -457,10 +453,9 @@ public struct RelayStreamPush: Codable, Equatable, Sendable {
     public let event: RelayStreamEvent?
     /// Bounded diagnostic for an `error` event. Never shown as terminal data.
     public let message: String?
-    /// Present only during a fresh relay attach. The Mac compresses one
-    /// complete replay window, splits the compressed bytes into bounded
-    /// parts, and the phone paints only after the final part arrives. The
-    /// Durable Object remains an opaque frame pipe.
+    /// Present only during a fresh relay attach. The Host splits a complete
+    /// replay window into bounded parts. The phone paints after the final
+    /// part arrives. The relay forwards encrypted frames.
     public let bootstrap: RelayStreamBootstrapPart?
 
     public init(

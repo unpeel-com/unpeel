@@ -434,15 +434,15 @@ public struct RemoteMacClient: Sendable {
 
     /// Subscribe to host-pushed output frames for one session (relay only).
     /// Registers the frame stream BEFORE subscribing so the first push can't
-    /// beat registration. Returns nil off-relay, on an older Mac (its tunnel
-    /// pipeline 404s the `/relay/` path — the fallback-to-long-poll signal),
-    /// or on any transport failure. `offset` nil = host tail-replays first.
+    /// beat registration. Falls back to long polling if bootstrap did not
+    /// advertise streaming or the subscription fails. A nil offset requests
+    /// a complete terminal snapshot before live output.
     public func relayOutputSubscribe(
         sessionID: String,
         offset: UInt64?,
         credit: Int
     ) async -> RemoteRelayOutputSubscription? {
-        guard let relay else { return nil }
+        guard let relay, await relay.supportsOutputPush else { return nil }
         let subscriptionID = RemoteRelayOutputControlQuery.makeSubscriptionID()
         let frames = await relay.outputPushFrames()
         do {

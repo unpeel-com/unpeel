@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const HOST_PROTOCOL_MAJOR: u16 = 1;
-pub const HOST_PROTOCOL_MINOR: u16 = 29;
+pub const HOST_PROTOCOL_MINOR: u16 = 30;
 
 pub const NATIVE_HOST_CAPABILITIES: &[&str] = &[
     "approval.answer",
@@ -38,6 +38,7 @@ pub const NATIVE_HOST_CAPABILITIES: &[&str] = &[
     "session.order.set",
     "session.output.read",
     "session.output.subscribe",
+    "session.output.relay",
     "session.pin.set",
     "session.project.set",
     "session.remove",
@@ -93,6 +94,7 @@ pub const HEADLESS_HOST_CAPABILITIES: &[&str] = &[
     "session.order.set",
     "session.output.read",
     "session.output.subscribe",
+    "session.output.relay",
     "session.pin.set",
     "session.project.set",
     "session.remove",
