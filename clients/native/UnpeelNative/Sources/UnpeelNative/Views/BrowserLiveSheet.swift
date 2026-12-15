@@ -26,6 +26,16 @@ struct BrowserLiveSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            // The site, outside the frame the page draws: a page can paint
+            // anything inside its own pixels, never here.
+            if model.site != nil || model.isControlling || model.ask != nil {
+                BrowserSiteStrip(
+                    site: model.site,
+                    showsUnknownWarning: model.isControlling || model.ask != nil
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+            }
             Divider()
             if let ask = model.ask, model.mode == .watching {
                 askBanner(ask)
@@ -49,12 +59,9 @@ struct BrowserLiveSheet: View {
             Image(systemName: "hand.raised.fill")
                 .foregroundStyle(Color.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("The agent needs you")
+                Text("The agent is asking you to take over")
                     .font(.subheadline.weight(.semibold))
-                Text(ask.reason)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                BrowserAgentQuote(reason: ask.displayReason)
             }
             Spacer(minLength: 0)
             if model.canTakeOver {
@@ -72,13 +79,20 @@ struct BrowserLiveSheet: View {
     private var header: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(target.title)
-                    .font(.headline)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(RemoteBrowserLiveCopy.headerPrefix)
+                        .font(.headline)
+                    Text("· \(target.title)")
+                        .font(.headline.weight(.regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 Text(statusText)
                     .font(.caption)
                     .foregroundStyle(model.isControlling ? Color.orange : Color.secondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             if let notice = model.notice {
@@ -98,7 +112,7 @@ struct BrowserLiveSheet: View {
                         Task { await model.takeOver() }
                     }
                     .disabled(model.isChangingControl || model.mode != .watching)
-                    .help("Pause the agent's browser actions and control the page yourself")
+                    .help("Control the page yourself. The agent's browser tools wait until you return control.")
                 }
             }
             if model.isControlling {
@@ -138,7 +152,7 @@ struct BrowserLiveSheet: View {
         switch model.mode {
         case .connecting: return "Connecting…"
         case .watching: return "Watching live"
-        case .controlling: return "You have control — the agent's browser actions are paused"
+        case .controlling: return RemoteBrowserLiveCopy.inControl
         case .heldElsewhere: return "Another device has control"
         case .noBrowser: return "No browser open"
         case .closed: return "The browser closed"
@@ -162,6 +176,115 @@ struct BrowserLiveSheet: View {
     private func close() {
         model.stop()
         onClose()
+    }
+}
+
+/// The site the agent's browser is on, drawn by the app outside the page's
+/// pixels: the host (registrable part emphasized) with a lock for https,
+/// "Not secure" for http, and the warning style for IP addresses, punycode
+/// hosts, and host-less pages. With no URL from the Host (older Hosts) it
+/// shows a standing reminder instead, when asked to.
+struct BrowserSiteStrip: View {
+    let site: RemoteBrowserSite?
+    var showsUnknownWarning = true
+    var compact = false
+
+    var body: some View {
+        if let site {
+            known(site)
+        } else if showsUnknownWarning {
+            Label {
+                Text(RemoteBrowserLiveCopy.unknownSiteWarning)
+                    .lineLimit(compact ? 3 : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color.orange)
+            }
+            .font(compact ? .caption : .callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func known(_ site: RemoteBrowserSite) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: site.security == .secure ? "lock.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(iconColor(site))
+                .font(compact ? .caption : .callout)
+            if let label = site.securityLabel {
+                Text(label)
+                    .font((compact ? Font.caption : Font.callout).weight(.semibold))
+                    .foregroundStyle(Color.red)
+                    .fixedSize()
+            }
+            Text(Self.hostText(site))
+                .font(compact ? .caption.monospaced() : .callout.monospaced())
+                .lineLimit(1)
+                // Long hosts lose their *leading* labels, so the part that
+                // decides whose site this is stays visible.
+                .truncationMode(.head)
+                .textSelection(.enabled)
+            if !compact, let note = Self.note(site) {
+                Text(note)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.orange)
+                    .fixedSize()
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Self.accessibilityText(site))
+        .help(Self.accessibilityText(site))
+    }
+
+    private func iconColor(_ site: RemoteBrowserSite) -> Color {
+        switch site.security {
+        case .notSecure: return .red
+        case .other: return .orange
+        case .secure: return site.isWarning ? .orange : .secondary
+        }
+    }
+
+    static func hostText(_ site: RemoteBrowserSite) -> AttributedString {
+        guard !site.host.isEmpty else {
+            var whole = AttributedString(site.displayHost)
+            whole.foregroundColor = .orange
+            return whole
+        }
+        var prefix = AttributedString(site.hostPrefix)
+        prefix.foregroundColor = .secondary
+        var registrable = AttributedString(site.registrableDomain)
+        registrable.foregroundColor = site.isWarning ? .orange : .primary
+        registrable.inlinePresentationIntent = .stronglyEmphasized
+        return prefix + registrable
+    }
+
+    static func note(_ site: RemoteBrowserSite) -> String? {
+        if site.isIPAddress { return "IP address" }
+        if site.isInternationalized { return "Internationalized address" }
+        return nil
+    }
+
+    static func accessibilityText(_ site: RemoteBrowserSite) -> String {
+        var parts = ["Site: \(site.displayHost)"]
+        if let label = site.securityLabel { parts.append(label) }
+        if let note = note(site) { parts.append(note) }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// The agent's own words (the takeover reason), quoted and attributed —
+/// never styled as the app's headline. Sanitized by the caller.
+struct BrowserAgentQuote: View {
+    let reason: String
+
+    var body: some View {
+        Text("Agent says: \u{201C}\(reason)\u{201D}")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .lineLimit(3)
+            .truncationMode(.tail)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

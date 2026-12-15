@@ -135,17 +135,17 @@ private struct BrowserPeekView: View {
                 .focusable(false)
                 .help("Close")
             }
+            if model.site != nil || askReason != nil {
+                BrowserSiteStrip(site: model.site, showsUnknownWarning: askReason != nil, compact: true)
+            }
             if let askReason {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "hand.raised.fill")
                         .foregroundStyle(Color.orange)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("The agent needs you")
+                        Text("The agent is asking you to take over")
                             .font(.subheadline.weight(.semibold))
-                        Text(askReason)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        BrowserAgentQuote(reason: RemoteBrowserAgentText.sanitizedReason(askReason))
                     }
                 }
             }

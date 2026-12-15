@@ -75,6 +75,9 @@ final class BrowserLiveModel: ObservableObject {
     @Published private(set) var notice: String?
     /// The agent's open request for a person (`browser_request_takeover`).
     @Published private(set) var ask: RemoteBrowserTakeoverAsk?
+    /// The site the page is on, from the Host-reported top-level URL; nil
+    /// when the Host does not know it or is too old to say.
+    @Published private(set) var site: RemoteBrowserSite?
 
     let sessionID: String
     let canTakeOver: Bool
@@ -184,6 +187,7 @@ final class BrowserLiveModel: ObservableObject {
                 case .rejected(let status, _):
                     seq = 0
                     image = nil
+                    site = nil
                     setPassiveMode(status == 409 ? .noBrowser : .closed)
                     try await Task.sleep(for: retryDelay)
                 }
@@ -200,13 +204,23 @@ final class BrowserLiveModel: ObservableObject {
     func apply(_ frame: RemoteBrowserLiveFrame) {
         // Always adopt the Host's seq: a restarted Host starts over.
         seq = frame.seq
-        if let jpeg = frame.jpegData, let decoded = NSImage(data: jpeg) {
-            image = decoded
+        // Untrusted bytes: JPEG only, dimensions bounded before decoding.
+        if let decoded = frame.decodedImage() {
+            let pixelSize = CGSize(width: decoded.width, height: decoded.height)
+            image = NSImage(cgImage: decoded, size: pixelSize)
             if let width = frame.width, let height = frame.height, width > 0, height > 0 {
                 frameSize = CGSize(width: width, height: height)
             } else {
-                frameSize = decoded.size
+                frameSize = pixelSize
             }
+        }
+        // Adopt the reported URL; an unchanged answer without one keeps the
+        // last site, a new frame without one means "unknown".
+        if let url = frame.url {
+            let next = RemoteBrowserSite(urlString: url)
+            if site != next { site = next }
+        } else if frame.jpegData != nil, site != nil {
+            site = nil
         }
         applyLease(frame.takeover)
         if ask != frame.takeoverRequest { ask = frame.takeoverRequest }

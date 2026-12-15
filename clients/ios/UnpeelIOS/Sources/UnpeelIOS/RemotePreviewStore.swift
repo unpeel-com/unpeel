@@ -32,6 +32,9 @@ public final class RemotePreviewStore {
         else { return }
         guard topBarSheet == nil || topBarSheet == .browserLive else { return }
         browserShownAsks[session.id] = reason
+        // Like the manual Live browser button: the terminal keyboard must
+        // not stay up under the sheet (or keep typing into the terminal).
+        dismissTerminalKeyboard()
         topBarSheet = .browserLive
     }
 

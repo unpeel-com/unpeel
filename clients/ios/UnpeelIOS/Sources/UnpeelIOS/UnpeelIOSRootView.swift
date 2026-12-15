@@ -78,8 +78,14 @@ public struct UnpeelIOSRootView: View {
                         sessionID: session.id,
                         sessionTitle: session.title,
                         canTakeOver: store.supportsBrowserTakeover,
+                        // Opened for an agent's takeover request: mask typing.
+                        startsWithHiddenTyping: store.selectedBrowserTakeoverReason != nil,
                         onClose: { store.topBarSheet = nil }
                     )
+                    // A new Session gets a fresh view: the old one's lease,
+                    // frame, and typed text end with it (onDisappear returns
+                    // control).
+                    .id(session.id)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
                     .interactiveDismissDisabled(false)

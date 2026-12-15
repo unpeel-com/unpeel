@@ -8,14 +8,32 @@ import UnpeelShared
 /// cached or saved (they can show passwords being typed).
 ///
 /// Watching never affects the agent. While this view holds the control lease
-/// the agent's browser actions are refused on the Host; leaving the view
-/// returns control.
+/// the agent's browser tools wait on the Host; leaving the view returns
+/// control. The site (from the Host-reported URL) is drawn by the app outside
+/// the frame, and the agent's reason is quoted as the agent's words, so a
+/// page or an agent cannot pass itself off as the app.
 struct BrowserLiveView: View {
     let client: RemoteMacClient
     let sessionID: String
     let sessionTitle: String
     let canTakeOver: Bool
     let onClose: () -> Void
+
+    init(
+        client: RemoteMacClient,
+        sessionID: String,
+        sessionTitle: String,
+        canTakeOver: Bool,
+        startsWithHiddenTyping: Bool = false,
+        onClose: @escaping () -> Void
+    ) {
+        self.client = client
+        self.sessionID = sessionID
+        self.sessionTitle = sessionTitle
+        self.canTakeOver = canTakeOver
+        self.onClose = onClose
+        _hideTyped = State(initialValue: startsWithHiddenTyping)
+    }
 
     @State private var image: UIImage?
     @State private var frameSize: CGSize = .zero
@@ -24,6 +42,11 @@ struct BrowserLiveView: View {
     @State private var heldElsewhere = false
     @State private var ask: RemoteBrowserTakeoverAsk?
     @State private var typed = ""
+    /// Typed text is masked (SecureField) — on by default when the sheet
+    /// opened for an agent's takeover request, which is usually a sign-in.
+    @State private var hideTyped: Bool
+    @State private var site: RemoteBrowserSite?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var changingControl = false
     @State private var inputError: String?
     @State private var pendingScroll: CGFloat = 0
@@ -73,8 +96,32 @@ struct BrowserLiveView: View {
             controls
         }
         .background(Color(uiColor: .systemBackground))
+        // The app-switcher snapshot must never show the page (it can show a
+        // password being typed), whether or not App Lock is on.
+        .overlay {
+            if scenePhase != .active {
+                privacyCover
+            }
+        }
         .task(id: sessionID) { await pollFrames() }
+        .onChange(of: ask?.requestID) { _, requestID in
+            if requestID != nil { hideTyped = true }
+        }
         .onDisappear { returnControlInBackground() }
+    }
+
+    private var privacyCover: some View {
+        ZStack {
+            Color(uiColor: .systemBackground)
+            VStack(spacing: 10) {
+                Image(systemName: "lock.fill").font(.largeTitle)
+                Text("Agent browser hidden")
+                    .font(.headline)
+            }
+            .foregroundStyle(.secondary)
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
     }
 
     // MARK: - Chrome
@@ -82,12 +129,24 @@ struct BrowserLiveView: View {
     private var header: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(sessionTitle)
-                    .font(.headline)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(RemoteBrowserLiveCopy.headerPrefix)
+                        .font(.headline)
+                        .fixedSize()
+                    Text("· \(sessionTitle)")
+                        .font(.headline.weight(.regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 Text(modeLabel)
                     .font(.caption)
                     .foregroundStyle(inControl ? Color.orange : Color.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if site != nil || inControl || ask != nil {
+                    PhoneBrowserSiteStrip(site: site, showsUnknownWarning: inControl || ask != nil)
+                        .padding(.top, 4)
+                }
             }
             Spacer(minLength: 0)
             Button {
@@ -111,11 +170,14 @@ struct BrowserLiveView: View {
                 .foregroundStyle(Color.orange)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
-                Text("The agent needs you")
+                Text("The agent is asking you to take over")
                     .font(.subheadline.weight(.semibold))
-                Text(ask.reason)
+                // The agent's own words: quoted, attributed, never a headline.
+                Text("Agent says: \u{201C}\(ask.displayReason)\u{201D}")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -139,7 +201,7 @@ struct BrowserLiveView: View {
         case .closed: return "Browser closed"
         case let .failed(message): return message
         case .live:
-            if inControl { return "You have control — the agent is paused" }
+            if inControl { return RemoteBrowserLiveCopy.inControlShort }
             if heldElsewhere { return "Another device has control" }
             return "Watching live"
         }
@@ -174,13 +236,28 @@ struct BrowserLiveView: View {
         VStack(spacing: 8) {
             if inControl {
                 HStack(spacing: 8) {
-                    TextField("Type into the page", text: $typed)
-                        .textFieldStyle(.roundedBorder)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($typingFocused)
-                        .submitLabel(.go)
-                        .onSubmit { sendTyped(thenEnter: true) }
+                    Group {
+                        if hideTyped {
+                            SecureField("Type into the page", text: $typed)
+                        } else {
+                            TextField("Type into the page", text: $typed)
+                        }
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($typingFocused)
+                    .submitLabel(.go)
+                    .onSubmit { sendTyped(thenEnter: true) }
+                    Button {
+                        let wasFocused = typingFocused
+                        hideTyped.toggle()
+                        if wasFocused { typingFocused = true }
+                    } label: {
+                        Image(systemName: hideTyped ? "eye" : "eye.slash")
+                            .font(.title3)
+                    }
+                    .accessibilityLabel(hideTyped ? "Show typed text" : "Hide typed text")
                     Button { sendTyped(thenEnter: false) } label: {
                         Image(systemName: "arrow.up.circle.fill").font(.title2)
                     }
@@ -353,18 +430,28 @@ struct BrowserLiveView: View {
                 // Always adopt the Host's seq: a restarted Host counts again
                 // from zero and must not leave us waiting for a higher one.
                 seq = frame.seq
-                if let data = frame.jpegData {
+                if frame.jpegData != nil {
+                    // Untrusted bytes: JPEG only, header dimensions bounded
+                    // before any pixels are decoded (jetsam-safe).
                     let decoded = await Task.detached(priority: .userInitiated) {
-                        UIImage(data: data)?.preparingForDisplay()
+                        frame.decodedImage()
                     }.value
                     if let decoded {
-                        image = decoded
+                        image = UIImage(cgImage: decoded)
                         if let width = frame.width, let height = frame.height, width > 0, height > 0 {
                             frameSize = CGSize(width: width, height: height)
                         } else {
-                            frameSize = decoded.size
+                            frameSize = CGSize(width: decoded.width, height: decoded.height)
                         }
                     }
+                }
+                // Adopt the reported URL; an unchanged answer without one
+                // keeps the last site, a new frame without one is "unknown".
+                if let url = frame.url {
+                    let next = RemoteBrowserSite(urlString: url)
+                    if site != next { site = next }
+                } else if frame.jpegData != nil {
+                    site = nil
                 }
                 if let mine = lease {
                     if frame.takeover?.leaseID != mine.leaseID {
@@ -378,10 +465,12 @@ struct BrowserLiveView: View {
             } catch let error as RemoteMacClientError where error.statusCode == 409 {
                 status = .noBrowser
                 image = nil
+                site = nil
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             } catch let error as RemoteMacClientError where error.statusCode == 410 {
                 status = .closed
                 image = nil
+                site = nil
                 lease = nil
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             } catch is CancellationError {
@@ -391,5 +480,88 @@ struct BrowserLiveView: View {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
+    }
+}
+
+/// The site the agent's browser is on, drawn by the app outside the page's
+/// pixels: host with the registrable part emphasized, a lock for https,
+/// "Not secure" for http, the warning style for IP addresses, punycode hosts,
+/// and host-less pages. With no URL from the Host it shows a standing reminder.
+struct PhoneBrowserSiteStrip: View {
+    let site: RemoteBrowserSite?
+    var showsUnknownWarning = true
+
+    var body: some View {
+        if let site {
+            HStack(spacing: 5) {
+                Image(systemName: site.security == .secure ? "lock.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(iconColor(site))
+                if let label = site.securityLabel {
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.red)
+                        .fixedSize()
+                }
+                Text(Self.hostText(site))
+                    .font(.footnote.monospaced())
+                    .lineLimit(1)
+                    // Drop leading labels first so the deciding part stays.
+                    .truncationMode(.head)
+                if let note = Self.note(site) {
+                    Text(note)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.orange)
+                        .fixedSize()
+                }
+            }
+            .font(.caption)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(Self.accessibilityText(site))
+        } else if showsUnknownWarning {
+            Label {
+                Text(RemoteBrowserLiveCopy.unknownSiteWarning)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color.orange)
+            }
+            .font(.caption)
+        }
+    }
+
+    private func iconColor(_ site: RemoteBrowserSite) -> Color {
+        switch site.security {
+        case .notSecure: return .red
+        case .other: return .orange
+        case .secure: return site.isWarning ? .orange : .secondary
+        }
+    }
+
+    static func hostText(_ site: RemoteBrowserSite) -> AttributedString {
+        guard !site.host.isEmpty else {
+            var whole = AttributedString(site.displayHost)
+            whole.foregroundColor = .orange
+            return whole
+        }
+        var prefix = AttributedString(site.hostPrefix)
+        prefix.foregroundColor = .secondary
+        var registrable = AttributedString(site.registrableDomain)
+        registrable.foregroundColor = site.isWarning ? .orange : .primary
+        registrable.inlinePresentationIntent = .stronglyEmphasized
+        return prefix + registrable
+    }
+
+    static func note(_ site: RemoteBrowserSite) -> String? {
+        if site.isIPAddress { return "IP address" }
+        if site.isInternationalized { return "Internationalized address" }
+        return nil
+    }
+
+    static func accessibilityText(_ site: RemoteBrowserSite) -> String {
+        var parts = ["Site: \(site.displayHost)"]
+        if let label = site.securityLabel { parts.append(label) }
+        if let note = note(site) { parts.append(note) }
+        return parts.joined(separator: ", ")
     }
 }

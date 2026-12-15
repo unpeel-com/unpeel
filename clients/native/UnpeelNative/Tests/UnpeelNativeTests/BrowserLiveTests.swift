@@ -181,4 +181,39 @@ final class BrowserLiveTests: XCTestCase {
             frameSize: CGSize(width: 1000, height: 500)
         ))
     }
+
+    func testSiteFollowsTheHostReportedURL() {
+        let live = model(FakeHost())
+        XCTAssertNil(live.site)
+        live.apply(RemoteBrowserLiveFrame(
+            sessionID: "s1", seq: 1, jpegBase64: Self.tinyJPEG,
+            url: "https://user:pw@accounts.example.com/login"
+        ))
+        XCTAssertEqual(live.site?.host, "accounts.example.com")
+        XCTAssertEqual(live.site?.registrableDomain, "example.com")
+        // An unchanged answer without a url keeps the last site.
+        live.apply(RemoteBrowserLiveFrame(sessionID: "s1", seq: 1, unchanged: true))
+        XCTAssertEqual(live.site?.host, "accounts.example.com")
+        // A new frame without a url (older Host, or unknown) drops it.
+        live.apply(RemoteBrowserLiveFrame(sessionID: "s1", seq: 2, jpegBase64: Self.tinyJPEG))
+        XCTAssertNil(live.site)
+    }
+
+    func testNonJPEGFramesAreNeverDecoded() {
+        let image = NSImage(size: NSSize(width: 4, height: 2))
+        image.lockFocus()
+        NSColor.blue.setFill()
+        NSRect(x: 0, y: 0, width: 4, height: 2).fill()
+        image.unlockFocus()
+        let png = NSBitmapImageRep(data: image.tiffRepresentation!)!
+            .representation(using: .png, properties: [:])!
+        let live = model(FakeHost())
+        live.apply(RemoteBrowserLiveFrame(
+            sessionID: "s1", seq: 1, jpegBase64: png.base64EncodedString(), width: 4, height: 2
+        ))
+        XCTAssertNil(live.image)
+        live.apply(RemoteBrowserLiveFrame(sessionID: "s1", seq: 2, jpegBase64: Self.tinyJPEG))
+        XCTAssertNotNil(live.image)
+        XCTAssertEqual(live.frameSize.width, live.image?.size.width)
+    }
 }
