@@ -1950,6 +1950,18 @@ fn rewrite_shared_session_references(
     if matches!(order_result, Ok(true)) {
         crate::state_bus::announce(crate::state_bus::Change::Order, own_listener_port());
     }
+    // Resume mints a new id: re-point its schedules (bound Session and an
+    // agent creator `session:<old>`) so they keep running instead of being
+    // disabled as "session removed". Best-effort — a schedule is never
+    // identity-critical enough to fail the Resume; on removal (`None`) the
+    // runner disables the orphans itself.
+    if let Some(replacement_id) = replacement_id {
+        if let Err(error) = crate::schedules::rewrite_session_references(old_id, replacement_id) {
+            crate::hook_assets::append_trace_log_line(&format!(
+                "session-ops schedules not re-pointed {old_id} -> {replacement_id}: {error}"
+            ));
+        }
+    }
 
     match (app_state_result, order_result) {
         (Ok(_), Ok(_)) => Ok(()),

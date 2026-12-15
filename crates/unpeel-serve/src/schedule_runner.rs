@@ -1,11 +1,15 @@
 //! Runs session schedules (`unpeel_core::schedules`): when one is due and the
-//! agent in its bound Session is idle, type the message to that agent. A
-//! stopped Session is resumed first (an agent that quit to its shell gets
-//! Resume Agent), then the message waits for the agent to go idle; if it
-//! doesn't come back within `BOOT_WAIT` the run is skipped. A plain shell
-//! (nothing to resume) is never typed into.
-//! Busy Sessions are retried until `BUSY_GIVE_UP_MS`; stopped Sessions are
-//! skipped (never auto-resumed); removed Sessions disable the schedule.
+//! agent in its bound Session is idle, type the message to that agent.
+//! For the user's own schedules (`created_by: "user"`) a stopped Session is
+//! resumed first (an agent that quit to its shell gets Resume Agent), then
+//! the message waits for the agent to go idle; if it doesn't come back
+//! within `BOOT_WAIT` the run is skipped. An agent's schedule never
+//! restarts anything: a stopped Session (or a quit agent) is skipped. A
+//! plain shell (nothing to resume) is never typed into.
+//! Busy Sessions are retried until `BUSY_GIVE_UP_MS`; removed Sessions
+//! disable the schedule. A schedule another agent set up for this Session
+//! is re-checked against that agent's live write access at every delivery
+//! (no prompt; revoked → skipped, not disabled).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -31,6 +35,11 @@ pub struct ScheduleRunner {
 }
 
 fn target_state(rows: &HashMap<&str, &SessionRow>, session_id: &str) -> TargetState {
+    // `schedules::load` already hides invalid ids; never join one onto the
+    // sessions dir regardless.
+    if !schedules::session_id_is_valid(session_id) {
+        return TargetState::Removed;
+    }
     match rows.get(session_id) {
         Some(row)
             if row.running
@@ -75,14 +84,18 @@ impl ScheduleRunner {
         let by_id: HashMap<&str, &SessionRow> =
             rows.iter().map(|row| (row.id.as_str(), row)).collect();
         let busy: HashSet<String> = self.in_flight.lock().map(|set| set.clone()).unwrap_or_default();
+        let decide = |schedule: &schedules::Schedule| {
+            let state = target_state(&by_id, &schedule.session_id);
+            // The creator's live write access only matters once it's due.
+            let due = schedule.enabled && schedule.next_run_at_ms.is_some_and(|next| next <= now);
+            let creator_may_write = !due || schedules::creator_may_write(schedule);
+            schedules::decide(schedule, now, state, creator_may_write)
+        };
         let due: Vec<(String, Decision)> = file
             .schedules
             .iter()
             .filter(|schedule| !busy.contains(&schedule.id))
-            .map(|schedule| {
-                let state = target_state(&by_id, &schedule.session_id);
-                (schedule.id.clone(), schedules::decide(schedule, now, state))
-            })
+            .map(|schedule| (schedule.id.clone(), decide(schedule)))
             .filter(|(_, decision)| *decision != Decision::Wait)
             .collect();
         if due.is_empty() {
@@ -100,6 +113,9 @@ impl ScheduleRunner {
         self.booting
             .retain(|id, (at, _)| *at == occurrence(id) || busy.contains(id));
         let mut to_boot = Vec::new();
+        // Boot timeouts are synthesized here, not by `decide`: under the lock
+        // they are re-confirmed as "still a Boot" rather than re-decided.
+        let mut boot_timed_out = HashSet::new();
         let due: Vec<(String, Decision)> = due
             .into_iter()
             .filter_map(|(id, decision)| {
@@ -111,6 +127,7 @@ impl ScheduleRunner {
                     Some(started) if started.elapsed() < BOOT_WAIT => None,
                     Some(_) => {
                         self.booting.remove(&id);
+                        boot_timed_out.insert(id.clone());
                         Some((
                             id,
                             Decision::Skip {
@@ -126,10 +143,20 @@ impl ScheduleRunner {
                 }
             })
             .collect();
+        // Re-read before acting: a pause or edit since the first load wins.
+        let fresh = if to_boot.is_empty() { None } else { schedules::load().ok() };
         for id in to_boot {
-            let Some(schedule) = file.schedules.iter().find(|s| s.id == id) else {
+            let Some(schedule) = fresh
+                .as_ref()
+                .and_then(|fresh| fresh.schedules.iter().find(|s| s.id == id))
+            else {
                 continue;
             };
+            if decide(schedule) != Decision::Boot
+                || !schedules::session_id_is_valid(&schedule.session_id)
+            {
+                continue;
+            }
             let action = match by_id.get(schedule.session_id.as_str()) {
                 // Its shell is alive but the agent quit: Resume Agent in place.
                 Some(row) if row.running => ControllerSessionAction::ResumeAgent,
@@ -148,13 +175,30 @@ impl ScheduleRunner {
         let claimed = schedules::edit(|file| {
             let mut to_deliver = Vec::new();
             for schedule in &mut file.schedules {
-                match decisions.get(&schedule.id) {
-                    Some(Decision::Skip { reason, disable }) => {
-                        trace(&format!("{} {reason}", schedule.id));
-                        schedules::record_outcome(schedule, now, reason, false, *disable);
+                let Some(planned) = decisions.get(&schedule.id) else {
+                    continue;
+                };
+                // Re-decide on the freshly locked entry so a pause, edit, or
+                // retime since the unlocked load is honored. A hand-edited
+                // invalid entry is never acted on.
+                if schedule.validate().is_err() {
+                    continue;
+                }
+                let decision = if boot_timed_out.contains(&schedule.id) {
+                    if decide(schedule) != Decision::Boot {
+                        continue;
                     }
-                    Some(Decision::Deliver) => to_deliver.push(schedule.clone()),
-                    _ => {}
+                    planned.clone()
+                } else {
+                    decide(schedule)
+                };
+                match decision {
+                    Decision::Skip { reason, disable } => {
+                        trace(&format!("{} {reason}", schedule.id));
+                        schedules::record_outcome(schedule, now, reason, false, disable);
+                    }
+                    Decision::Deliver => to_deliver.push(schedule.clone()),
+                    Decision::Wait | Decision::Boot => {}
                 }
             }
             Ok(to_deliver)
@@ -209,6 +253,9 @@ impl ScheduleRunner {
         action: ControllerSessionAction,
         hook_port: u16,
     ) {
+        if !schedules::session_id_is_valid(&session_id) {
+            return;
+        }
         if let Ok(mut set) = self.in_flight.lock() {
             set.insert(schedule_id.clone());
         }
@@ -257,4 +304,17 @@ impl ScheduleRunner {
 
 fn trace(message: &str) {
     crate::tracelog::trace("schedules", message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invalid_session_id_never_reaches_the_sessions_dir() {
+        let rows = HashMap::new();
+        assert_eq!(target_state(&rows, "../escape"), TargetState::Removed);
+        assert_eq!(target_state(&rows, "a/b"), TargetState::Removed);
+        assert_eq!(target_state(&rows, ""), TargetState::Removed);
+    }
 }

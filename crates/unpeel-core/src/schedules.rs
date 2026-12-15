@@ -23,6 +23,8 @@ pub const MIN_INTERVAL_MINUTES: u32 = 5;
 pub const BUSY_GIVE_UP_MS: u64 = 60 * 60 * 1000;
 /// Runs missed while the Host was off are delivered once if this recent.
 pub const CATCH_UP_WINDOW_MS: u64 = 12 * 60 * 60 * 1000;
+/// `created_by` of a schedule a Controller (the user) made.
+pub const CREATED_BY_USER: &str = "user";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -66,6 +68,54 @@ pub struct Schedule {
 
 fn enabled_default() -> bool {
     true
+}
+
+impl Schedule {
+    /// Whether the user (a Controller or the CLI outside a Session) made it.
+    /// Only user schedules may resume a stopped Session.
+    pub fn is_user_created(&self) -> bool {
+        self.created_by == CREATED_BY_USER
+    }
+
+    /// The agent Session that made it (`created_by: "session:<id>"`).
+    pub fn creator_session_id(&self) -> Option<&str> {
+        self.created_by
+            .strip_prefix("session:")
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Made by an agent for a Session other than its own (or of unknown
+    /// provenance): delivery is gated by that creator's live write access
+    /// and always carries a header naming it.
+    pub fn is_cross_session(&self) -> bool {
+        !self.is_user_created() && self.creator_session_id() != Some(self.session_id.as_str())
+    }
+
+    /// Whether a slash command may be typed bare (so it runs as a command):
+    /// only for the user's schedules or an agent's schedule on its own
+    /// Session. Another agent's slash command is headered, never executed.
+    pub fn may_type_bare(&self) -> bool {
+        !self.is_cross_session()
+    }
+
+    /// Structural validity of a stored entry. A hand-edited invalid one is
+    /// left in the file untouched but never listed or run.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.is_empty() {
+            return Err("schedule has no id".into());
+        }
+        if !session_id_is_valid(&self.session_id) {
+            return Err(format!("schedule {} has an invalid session id", self.id));
+        }
+        self.timing.validate()
+    }
+}
+
+/// The canonical Session id validator (no path separators, no `..`): every
+/// schedule path that turns a `session_id` into a Session directory checks
+/// it first.
+pub fn session_id_is_valid(session_id: &str) -> bool {
+    crate::controller_api::valid_session_id(session_id)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -143,8 +193,17 @@ impl Timing {
                     [6, 7] => format!("weekends {time}"),
                     _ => {
                         const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-                        let names: Vec<&str> =
-                            days.iter().map(|day| NAMES[usize::from(*day - 1)]).collect();
+                        // Never index-panic on a hand-edited day outside 1...7.
+                        let names: Vec<&str> = days
+                            .iter()
+                            .map(|day| {
+                                usize::from(*day)
+                                    .checked_sub(1)
+                                    .and_then(|index| NAMES.get(index))
+                                    .copied()
+                                    .unwrap_or("?")
+                            })
+                            .collect();
                         format!("{} {time}", names.join(","))
                     }
                 }
@@ -340,8 +399,13 @@ pub fn path() -> PathBuf {
     crate::app_paths::unpeel_home().join(FILE_NAME)
 }
 
+/// The schedules every reader (runner, bootstrap, listings) sees: invalid
+/// hand-edited entries are dropped from this view, never from the file
+/// (writes go through `edit`, which keeps them verbatim).
 pub fn load() -> Result<ScheduleFile, String> {
-    load_at(&path())
+    let mut file = load_at(&path())?;
+    file.schedules.retain(|schedule| schedule.validate().is_ok());
+    Ok(file)
 }
 
 /// A missing file is an empty list; a corrupt one errors (never clobbered).
@@ -387,6 +451,46 @@ pub fn edit_at<T>(
     let outcome = mutate(&mut file)?;
     save_at(path, &file)?;
     Ok(outcome)
+}
+
+/// Re-point schedules from a replaced Session id to its replacement
+/// (Resume mints a new id): the bound `session_id` and an agent creator
+/// `session:<old>`. Locked + atomic like every write; the file is touched
+/// (and the change announced) only when something referenced `old_id`.
+pub fn rewrite_session_references(old_id: &str, new_id: &str) -> Result<(), String> {
+    if rewrite_session_references_at(&path(), old_id, new_id)? {
+        crate::state_bus::announce(
+            crate::state_bus::Change::Schedules,
+            crate::session_ops::own_listener_port_public(),
+        );
+    }
+    Ok(())
+}
+
+/// `rewrite_session_references` against an explicit path, without
+/// announcing (tests). Returns whether the file changed.
+pub fn rewrite_session_references_at(path: &Path, old_id: &str, new_id: &str) -> Result<bool, String> {
+    if old_id.is_empty() || old_id == new_id || !path.exists() {
+        return Ok(false);
+    }
+    let _lock = crate::app_state::lock_exclusive(path)?;
+    let mut file = load_at(path)?;
+    let old_creator = format!("session:{old_id}");
+    let mut changed = false;
+    for schedule in &mut file.schedules {
+        if schedule.session_id == old_id {
+            schedule.session_id = new_id.to_string();
+            changed = true;
+        }
+        if schedule.created_by == old_creator {
+            schedule.created_by = format!("session:{new_id}");
+            changed = true;
+        }
+    }
+    if changed {
+        save_at(path, &file)?;
+    }
+    Ok(changed)
 }
 
 // MARK: - Creation
@@ -461,14 +565,24 @@ pub enum Decision {
     Wait,
     Deliver,
     /// Due, but the Session is stopped or its agent has quit: resume it
-    /// (Resume / Resume Agent), then deliver once the agent is idle. The
-    /// user set the schedule up, so bringing its agent back is the point.
+    /// (Resume / Resume Agent), then deliver once the agent is idle. Only
+    /// for the user's own schedules — the user set it up, so bringing its
+    /// agent back is the point. An agent's schedule never restarts a
+    /// Session the user stopped.
     Boot,
     /// Record `reason`, advance; `disable` turns the schedule off.
     Skip { reason: &'static str, disable: bool },
 }
 
-pub fn decide(schedule: &Schedule, now_ms: u64, target: TargetState) -> Decision {
+/// `creator_may_write`: for a cross-session agent schedule
+/// (`Schedule::is_cross_session`), whether its creator may still write into
+/// the target under the live policy (`creator_may_write`); `true` otherwise.
+pub fn decide(
+    schedule: &Schedule,
+    now_ms: u64,
+    target: TargetState,
+    creator_may_write: bool,
+) -> Decision {
     if !schedule.enabled {
         return Decision::Wait;
     }
@@ -487,6 +601,19 @@ pub fn decide(schedule: &Schedule, now_ms: u64, target: TargetState) -> Decision
         TargetState::Removed => unreachable!("handled above"),
         _ if overdue > CATCH_UP_WINDOW_MS => Decision::Skip {
             reason: "skipped: missed while the Host was off",
+            disable: false,
+        },
+        // Not disabled: re-granting access resumes it.
+        _ if !creator_may_write => Decision::Skip {
+            reason: "skipped: write access revoked",
+            disable: false,
+        },
+        TargetState::NotRunning if !schedule.is_user_created() => Decision::Skip {
+            reason: "skipped: session stopped",
+            disable: false,
+        },
+        TargetState::NoAgent if !schedule.is_user_created() => Decision::Skip {
+            reason: "skipped: no agent running",
             disable: false,
         },
         TargetState::NotRunning | TargetState::NoAgent => Decision::Boot,
@@ -512,8 +639,34 @@ pub fn record_outcome(schedule: &mut Schedule, now_ms: u64, result: &str, delive
     }
 }
 
-/// The provenance header, so the agent never mistakes it for the user.
+/// Whether a cross-session agent schedule's creator may still write into
+/// its target under the live write policy, answered without prompting (an
+/// Ask without a remembered approval is "no"). `true` for the user's
+/// schedules and an agent's schedules on its own Session.
+pub fn creator_may_write(schedule: &Schedule) -> bool {
+    if !schedule.is_cross_session() {
+        return true;
+    }
+    schedule.creator_session_id().is_some_and(|creator| {
+        crate::mcp_host::session_write_allowed_without_prompt(creator, &schedule.session_id)
+    })
+}
+
+/// The provenance header, so the agent never mistakes it for the user —
+/// and, for another agent's schedule, names that agent.
 pub fn envelope(schedule: &Schedule) -> String {
+    if schedule.is_cross_session() {
+        let creator = match schedule.creator_session_id() {
+            Some(id) => format!("id:{id}"),
+            None if schedule.created_by.is_empty() => "unknown".to_string(),
+            None => schedule.created_by.clone(),
+        };
+        return format!(
+            "[scheduled message from {creator}, id:{}, {}]",
+            schedule.id,
+            schedule.timing.describe()
+        );
+    }
     format!(
         "[scheduled message, id:{}, {}]",
         schedule.id,
@@ -521,17 +674,26 @@ pub fn envelope(schedule: &Schedule) -> String {
     )
 }
 
+/// The exact bytes `deliver` types (before the Enter): the header line and
+/// the text, or a bare slash command when `Schedule::may_type_bare`.
+pub fn delivery_body(schedule: &Schedule) -> String {
+    let text = crate::session_input::sanitize_paste_text(&schedule.text);
+    if is_slash_command(&text) && schedule.may_type_bare() {
+        text
+    } else {
+        format!("{}\n{}", envelope(schedule), text)
+    }
+}
+
 /// Type the schedule's message to the agent in its Session and press Enter
 /// — the same terminal recipe as `sessions.send_text`. Callers own the
 /// due/ready decision (`TargetState::Ready` means an agent is there); this
 /// is the effect.
 pub fn deliver(schedule: &Schedule) -> Result<(), String> {
-    let text = crate::session_input::sanitize_paste_text(&schedule.text);
-    let body = if !is_slash_command(&text) {
-        format!("{}\n{}", envelope(schedule), text)
-    } else {
-        text
-    };
+    if !session_id_is_valid(&schedule.session_id) {
+        return Err("invalid session id".into());
+    }
+    let body = delivery_body(schedule);
     crate::session_input::deliver_sanitized_text(&schedule.session_id, &body, true)
 }
 
@@ -846,36 +1008,36 @@ mod tests {
         let hour = 60 * 60 * 1000;
         let s = schedule(Timing::Interval { minutes: 60 }, 10 * hour);
         let at = |offset: u64| 10 * hour + offset;
-        assert_eq!(decide(&s, 10 * hour - 1, TargetState::Ready), Decision::Wait);
-        assert_eq!(decide(&s, at(0), TargetState::Ready), Decision::Deliver);
-        assert_eq!(decide(&s, at(5_000), TargetState::Busy), Decision::Wait);
+        assert_eq!(decide(&s, 10 * hour - 1, TargetState::Ready, true), Decision::Wait);
+        assert_eq!(decide(&s, at(0), TargetState::Ready, true), Decision::Deliver);
+        assert_eq!(decide(&s, at(5_000), TargetState::Busy, true), Decision::Wait);
         assert!(matches!(
-            decide(&s, at(2 * hour), TargetState::Busy),
+            decide(&s, at(2 * hour), TargetState::Busy, true),
             Decision::Skip { reason: "skipped: session stayed busy", .. }
         ));
         // Stopped, or the agent quit: bring it back first (the runner
         // resumes, then delivers once idle; a plain shell is never typed into).
-        assert_eq!(decide(&s, at(0), TargetState::NotRunning), Decision::Boot);
-        assert_eq!(decide(&s, at(0), TargetState::NoAgent), Decision::Boot);
+        assert_eq!(decide(&s, at(0), TargetState::NotRunning, true), Decision::Boot);
+        assert_eq!(decide(&s, at(0), TargetState::NoAgent, true), Decision::Boot);
         assert!(matches!(
-            decide(&s, at(0), TargetState::Removed),
+            decide(&s, at(0), TargetState::Removed, true),
             Decision::Skip { disable: true, .. }
         ));
         // ...even long before it is due.
         assert!(matches!(
-            decide(&s, 0, TargetState::Removed),
+            decide(&s, 0, TargetState::Removed, true),
             Decision::Skip { disable: true, .. }
         ));
         // Host was off for a day: skip rather than deliver something stale.
         assert!(matches!(
-            decide(&s, at(24 * hour), TargetState::Ready),
+            decide(&s, at(24 * hour), TargetState::Ready, true),
             Decision::Skip { reason: "skipped: missed while the Host was off", .. }
         ));
         // ...but a short outage catches up once.
-        assert_eq!(decide(&s, at(2 * hour), TargetState::Ready), Decision::Deliver);
+        assert_eq!(decide(&s, at(2 * hour), TargetState::Ready, true), Decision::Deliver);
         let mut off = s.clone();
         off.enabled = false;
-        assert_eq!(decide(&off, at(0), TargetState::Ready), Decision::Wait);
+        assert_eq!(decide(&off, at(0), TargetState::Ready, true), Decision::Wait);
     }
 
     #[test]
@@ -915,5 +1077,137 @@ mod tests {
         assert!(is_slash_command("  /compact"));
         assert!(!is_slash_command("check /var/log"));
         assert!(!is_slash_command("[note] /x"));
+    }
+
+    #[test]
+    fn only_user_schedules_resume_a_stopped_session() {
+        let s = schedule(Timing::Interval { minutes: 60 }, 1_000);
+        assert_eq!(decide(&s, 1_000, TargetState::NotRunning, true), Decision::Boot);
+        let mut own = s.clone();
+        own.created_by = "session:s".into();
+        assert_eq!(
+            decide(&own, 1_000, TargetState::NotRunning, true),
+            Decision::Skip { reason: "skipped: session stopped", disable: false }
+        );
+        assert_eq!(
+            decide(&own, 1_000, TargetState::NoAgent, true),
+            Decision::Skip { reason: "skipped: no agent running", disable: false }
+        );
+        // Unknown provenance fails closed too.
+        let mut legacy = s.clone();
+        legacy.created_by = String::new();
+        assert!(matches!(
+            decide(&legacy, 1_000, TargetState::NotRunning, true),
+            Decision::Skip { disable: false, .. }
+        ));
+        // A running, idle agent still gets its own reminder.
+        assert_eq!(decide(&own, 1_000, TargetState::Ready, true), Decision::Deliver);
+    }
+
+    #[test]
+    fn revoked_write_access_skips_without_disabling() {
+        let mut s = schedule(Timing::Interval { minutes: 60 }, 1_000);
+        s.created_by = "session:other".into();
+        assert!(s.is_cross_session());
+        assert_eq!(
+            decide(&s, 1_000, TargetState::Ready, false),
+            Decision::Skip { reason: "skipped: write access revoked", disable: false }
+        );
+        assert_eq!(decide(&s, 1_000, TargetState::Ready, true), Decision::Deliver);
+        // Not due: nothing to record.
+        assert_eq!(decide(&s, 999, TargetState::Ready, false), Decision::Wait);
+    }
+
+    #[test]
+    fn creator_access_is_only_consulted_for_cross_session_schedules() {
+        let mut s = schedule(Timing::Interval { minutes: 60 }, 1_000);
+        assert!(creator_may_write(&s));
+        s.created_by = "session:s".into();
+        assert!(!s.is_cross_session());
+        assert!(creator_may_write(&s));
+        s.created_by = "session:".into();
+        assert!(s.is_cross_session());
+        assert_eq!(s.creator_session_id(), None);
+        assert!(!creator_may_write(&s));
+    }
+
+    #[test]
+    fn envelope_names_another_agent_and_headers_its_slash_commands() {
+        let mut s = schedule(Timing::Interval { minutes: 30 }, 1_000);
+        s.text = "/compact".into();
+        assert_eq!(delivery_body(&s), "/compact");
+        s.created_by = "session:s".into();
+        assert_eq!(delivery_body(&s), "/compact");
+        s.created_by = "session:peer".into();
+        assert_eq!(
+            delivery_body(&s),
+            "[scheduled message from id:peer, id:sch-test, every 30 min]\n/compact"
+        );
+        s.text = "check the deploy".into();
+        s.created_by = "user".into();
+        assert_eq!(
+            delivery_body(&s),
+            "[scheduled message, id:sch-test, every 30 min]\ncheck the deploy"
+        );
+    }
+
+    #[test]
+    fn describe_never_panics_on_hand_edited_weekdays() {
+        let odd = Timing::Daily { hour: 9, minute: 0, weekdays: vec![0, 8, 2] };
+        assert_eq!(odd.describe(), "?,Tue,? 09:00");
+    }
+
+    #[test]
+    fn invalid_entries_are_hidden_from_readers_but_kept_in_the_file() {
+        let dir = std::env::temp_dir().join(format!("unpeel-sch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        let raw = br#"{"version":1,"schedules":[
+            {"id":"bad-day","session_id":"s","text":"t","timing":{"kind":"daily","hour":9,"minute":0,"weekdays":[0]}},
+            {"id":"bad-id","session_id":"../x","text":"t","timing":{"kind":"interval","minutes":10}},
+            {"id":"bad-interval","session_id":"s","text":"t","timing":{"kind":"interval","minutes":0}},
+            {"id":"ok","session_id":"s","text":"t","timing":{"kind":"interval","minutes":10}}]}"#;
+        std::fs::write(&path, raw).unwrap();
+        let mut view = load_at(&path).unwrap();
+        view.schedules.retain(|schedule| schedule.validate().is_ok());
+        let ids: Vec<&str> = view.schedules.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["ok"]);
+        // Loading never rewrote the file.
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        // And an ordinary edit keeps the invalid entries verbatim.
+        edit_at(&path, |file| {
+            file.schedules.retain(|s| s.id != "ok");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(load_at(&path).unwrap().schedules.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_rewrites_bound_session_and_agent_creator() {
+        let dir = std::env::temp_dir().join(format!("unpeel-sch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        // Missing file: nothing to do, nothing created.
+        assert!(!rewrite_session_references_at(&path, "old", "new").unwrap());
+        assert!(!path.exists());
+        std::fs::write(
+            &path,
+            br#"{"version":1,"schedules":[
+            {"id":"a","session_id":"old","text":"t","timing":{"kind":"interval","minutes":10},"created_by":"session:old"},
+            {"id":"b","session_id":"peer","text":"t","timing":{"kind":"interval","minutes":10},"created_by":"session:old"},
+            {"id":"c","session_id":"peer","text":"t","timing":{"kind":"interval","minutes":10},"created_by":"user"}]}"#,
+        )
+        .unwrap();
+        assert!(rewrite_session_references_at(&path, "old", "new").unwrap());
+        let file = load_at(&path).unwrap();
+        assert_eq!(file.schedules[0].session_id, "new");
+        assert_eq!(file.schedules[0].created_by, "session:new");
+        assert_eq!(file.schedules[1].session_id, "peer");
+        assert_eq!(file.schedules[1].created_by, "session:new");
+        assert_eq!(file.schedules[2].created_by, "user");
+        assert!(!rewrite_session_references_at(&path, "old", "new").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

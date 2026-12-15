@@ -1276,6 +1276,29 @@ impl McpSecurity {
             WritePolicy::Ask => SessionWriteAccess::ApprovalRequired,
         }
     }
+
+    /// The non-interactive answer for a write the caller set up earlier
+    /// (a schedule's delivery): the live policy with no prompt, so an Ask
+    /// without a remembered approval is "no", and a caller whose Agent
+    /// access is Off writes nothing.
+    fn write_allowed_without_prompt(&self, caller_id: &str, target_id: &str) -> bool {
+        let role = self
+            .grants
+            .get(caller_id)
+            .copied()
+            .unwrap_or(self.default_grant)
+            .role;
+        role != McpRole::Off
+            && self.session_write_access(caller_id, target_id) == SessionWriteAccess::Allowed
+    }
+}
+
+/// Whether `caller_id` may write into `target_id` right now under the
+/// app-wide write policy, WITHOUT prompting (Ask without a remembered
+/// approval answers false). Callable outside the MCP process — the Host's
+/// schedule runner re-checks a cross-session schedule with it at delivery.
+pub fn session_write_allowed_without_prompt(caller_id: &str, target_id: &str) -> bool {
+    load_security().write_allowed_without_prompt(caller_id, target_id)
 }
 
 fn known_project_ids() -> HashSet<String> {
@@ -1909,14 +1932,17 @@ pub(crate) fn legacy_sessions_tool_definitions() -> Vec<Value> {
         timers) when the user asks for something recurring or later, e.g. 'every morning \
         check X' or 'remind me in 30 minutes'. The default target is your own session: the \
         text arrives in your conversation prefixed with '[scheduled message, id:<id>, <when>]' (text starting with '/' is \
-        typed bare so a slash command runs). \
+        typed bare so a slash command runs; that is only allowed on your own session). In \
+        another session it arrives as '[scheduled message from id:<your id>, id:<id>, <when>]'. \
         Write the text as a complete, self-contained instruction — when it arrives you may \
         have little context left. Give exactly one timing: time (daily \"HH:MM\", optionally \
         with weekdays), every_minutes (min 5), at (once, \"YYYY-MM-DD HH:MM\" local time), or \
         in_minutes (once). A due message waits while the target agent is busy (up to an hour), \
-        is skipped while the session is stopped (it is never restarted for you), and runs only \
+        is skipped while the session is stopped or its agent has quit (a schedule you set up \
+        never restarts a session; only the user's own schedules resume one), and runs only \
         while the Unpeel Host is running. Targeting another session follows the same \
-        approval policy as send_text. Pass schedule_id to update an existing schedule's text, \
+        approval policy as send_text, re-checked at every delivery without prompting: if \
+        your write access is revoked the run is skipped. Pass schedule_id to update an existing schedule's text, \
         timing, or enabled (false pauses it). The user sees every schedule and can stop it.",
             "inputSchema": {
                 "type": "object",
@@ -3040,13 +3066,53 @@ fn schedule_receipt(verb: &str, schedule: &crate::schedules::Schedule) -> String
     };
     format!(
         "{verb} schedule {} ({}) for session {}; {next}. When due, the Host types the text into \
-that session prefixed with '[scheduled message, id:{}, …]'. Manage it with schedules / \
-schedule (schedule_id) / unschedule.",
+that session prefixed with '{} …'. Manage it with schedules / schedule (schedule_id) / \
+unschedule.",
         schedule.id,
         schedule.timing.describe(),
         schedule.session_id,
-        schedule.id,
+        crate::schedules::envelope(schedule),
     )
+}
+
+fn invalid_schedule_session_id(session_id: &str) -> String {
+    format!("Invalid session id '{session_id}'. Use list_sessions to find valid targets.")
+}
+
+/// A slash command another agent schedules into a Session would be headered
+/// (never executed); refuse it up front so the agent knows.
+fn reject_cross_session_slash_command(text: &str) -> Result<(), String> {
+    if crate::schedules::is_slash_command(text) {
+        return Err("A scheduled slash command can only target your own session: in another \
+session it would arrive as plain text, not run as a command."
+            .into());
+    }
+    Ok(())
+}
+
+/// An agent changing what (or when) its schedule types into ANOTHER session
+/// re-checks the same live write policy as send_text (prompting on Ask).
+/// Unlike `require_session(Write)` it does not demand a running target, so a
+/// schedule for a stopped session can still be edited.
+fn require_schedule_write(caller_id: &str, target_id: &str) -> Result<(), String> {
+    if load_manifest(target_id).is_none() {
+        return Err(format!(
+            "Unknown session id '{target_id}'. Use list_sessions to find valid targets."
+        ));
+    }
+    let security = load_security();
+    let caller = caller_manifest();
+    if security.effective_role(caller.as_ref()) == McpRole::Off {
+        return Err(read_denied_message());
+    }
+    match security.session_write_access(caller_id, target_id) {
+        SessionWriteAccess::SelfDenied | SessionWriteAccess::Allowed => Ok(()),
+        SessionWriteAccess::Denied => Err(write_denied_message()),
+        SessionWriteAccess::ApprovalRequired => {
+            request_write_approval(caller_id, target_id)?;
+            crate::mcp_cancel::bail_if_cancelled()
+        }
+    }
 }
 
 fn tool_schedule_message(args: &Value) -> Result<String, String> {
@@ -3063,18 +3129,51 @@ fn tool_schedule_message(args: &Value) -> Result<String, String> {
         };
         let timing = if spec.is_empty() { None } else { Some(spec.resolve(now)?) };
         let enabled = args.get("enabled").and_then(Value::as_bool);
+        // Preflight outside the lock (an approval prompt can block for
+        // minutes): an edit that changes what or when this agent's schedule
+        // types into ANOTHER session — anything but a pause — re-checks the
+        // live write policy, and a slash command there is refused.
+        let current = crate::schedules::load()?
+            .schedules
+            .into_iter()
+            .find(|schedule| schedule.id == schedule_id)
+            .ok_or_else(|| format!("No schedule '{schedule_id}'. Use action 'schedules'."))?;
+        if !caller_may_manage_schedule(&caller_id, &current) {
+            return Err("That schedule belongs to the user: this session neither is its \
+target nor created it."
+                .into());
+        }
+        let only_pauses = text.is_none() && timing.is_none() && enabled != Some(true);
+        if current.session_id != caller_id && !only_pauses {
+            if !crate::schedules::session_id_is_valid(&current.session_id) {
+                return Err(invalid_schedule_session_id(&current.session_id));
+            }
+            let new_text = text.as_deref().unwrap_or(&current.text);
+            reject_cross_session_slash_command(new_text)?;
+            require_schedule_write(&caller_id, &current.session_id)?;
+        }
         let updated = crate::schedules::edit(|file| {
             let schedule = file
                 .schedules
                 .iter_mut()
                 .find(|schedule| schedule.id == schedule_id)
                 .ok_or_else(|| format!("No schedule '{schedule_id}'. Use action 'schedules'."))?;
-            if !caller_may_manage_schedule(&caller_id, schedule) {
-                return Err("That schedule belongs to the user: this session neither is its \
-target nor created it."
+            // Re-checked under the lock: the target and creator cannot
+            // have moved since the preflight.
+            if !caller_may_manage_schedule(&caller_id, schedule)
+                || schedule.session_id != current.session_id
+            {
+                return Err("That schedule changed while it was being edited; list schedules \
+and try again."
                     .into());
             }
             if let Some(text) = text {
+                // The target agent rewriting a schedule another agent left
+                // for it now owns its words: the header must not name the
+                // other agent as their author.
+                if schedule.session_id == caller_id {
+                    schedule.created_by = format!("session:{caller_id}");
+                }
                 schedule.text = text;
             }
             let retimed = timing.is_some();
@@ -3099,6 +3198,12 @@ target nor created it."
     let target = optional_trimmed_str(args, "session_id")
         .map(str::to_string)
         .unwrap_or_else(|| caller_id.clone());
+    if !crate::schedules::session_id_is_valid(&target) {
+        return Err(invalid_schedule_session_id(&target));
+    }
+    if target != caller_id {
+        reject_cross_session_slash_command(text)?;
+    }
     if target == caller_id {
         // Scheduling for yourself is a delayed, user-visible reminder, not a
         // self-write loop: allowed without a prompt.
@@ -5171,6 +5276,34 @@ mod tests {
         let target = test_manifest("target", "p", Path::new("/tmp/p"), "codex");
         assert_eq!(security.effective_role(Some(&caller)), McpRole::Off);
         assert!(!security.permits_manifest(Some(&caller), &target));
+    }
+
+    #[test]
+    fn scheduled_delivery_write_check_never_prompts() {
+        let mut security = security(HashMap::new());
+        // Ask with no remembered approval: a delivery is not allowed.
+        assert!(!security.write_allowed_without_prompt("caller", "peer"));
+        security.write_approvals =
+            HashMap::from([("caller".to_string(), vec!["peer".to_string()])]);
+        assert!(security.write_allowed_without_prompt("caller", "peer"));
+        assert!(!security.write_allowed_without_prompt("caller", "other"));
+        // Never allow wins over the remembered pair (re-granting resumes).
+        security.write_access = crate::state::McpNonChildWriteAccess::Deny;
+        assert!(!security.write_allowed_without_prompt("caller", "peer"));
+        security.write_access = crate::state::McpNonChildWriteAccess::Allow;
+        assert!(security.write_allowed_without_prompt("caller", "other"));
+        // A caller whose access is Off writes nothing, even under Allow.
+        security
+            .grants
+            .insert("caller".to_string(), grant(McpRole::Off, McpScope::Project));
+        assert!(!security.write_allowed_without_prompt("caller", "other"));
+    }
+
+    #[test]
+    fn cross_session_slash_command_schedules_are_refused() {
+        assert!(reject_cross_session_slash_command("/compact").is_err());
+        assert!(reject_cross_session_slash_command("  /loop 5m x").is_err());
+        assert!(reject_cross_session_slash_command("check /var/log").is_ok());
     }
 
     #[test]

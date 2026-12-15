@@ -201,12 +201,16 @@ writing OS scheduler jobs (launchd, cron) that ran invisible headless copies.
   (local `HH:MM`, optional ISO weekdays), `interval` (≥ 5 min), `once`.
 - Runner: `unpeel-serve` `schedule_runner.rs`, every 15 s from the worker
   tick. Due and idle → delivered. Busy/blocked/starting → retried for up to
-  an hour, then skipped. Stopped → resumed first (the Controller's
-  Resume; an agent that quit to its live shell gets Resume Agent), then
-  delivered once its agent is idle; not back within 3 min → `skipped: the
-  agent didn't come back up`. The user set the schedule up, so bringing its
-  agent back is the scheduled action, not a surprise one. Removed →
-  disabled at once. Missed by more than 12 h while the Host was off →
+  an hour, then skipped. Stopped → for a **user** schedule
+  (`created_by: "user"`), resumed first (the Controller's Resume — which
+  mints a new Session id, so `session_ops` re-points `schedules.json` to
+  the replacement; an agent that quit to its live shell gets Resume Agent),
+  then delivered once its agent is idle; not back within 3 min → `skipped:
+  the agent didn't come back up`. The user set the schedule up, so bringing
+  its agent back is the scheduled action, not a surprise one. An **agent's**
+  schedule (`created_by: "session:<id>"`) never restarts anything: stopped
+  → `skipped: session stopped`, agent quit → `skipped: no agent running`
+  (both stay enabled). Removed → disabled at once. Missed by more than 12 h while the Host was off →
   skipped; a shorter outage catches up once. Results land in
   `last_result` (`delivered` / `skipped: …` / `failed: …`).
 - A schedule is a message **to an agent**, never a shell command: creating
@@ -214,12 +218,23 @@ writing OS scheduler jobs (launchd, cron) that ran invisible headless copies.
   now). When it comes due and nothing can bring an agent back (a plain
   shell with no resumable agent) it is skipped as `skipped: no agent
   running` — nothing is ever typed into a shell. The message arrives with a
-  `[scheduled message, id:…, <when>]` header line.
+  `[scheduled message, id:…, <when>]` header line; another agent's schedule
+  arrives as `[scheduled message from id:<creator>, id:…, <when>]`.
   Text starting with `/` (`/loop 5m …`, `/compact`) is a command for the
-  agent and is always typed bare, so the slash command still runs.
+  agent and is typed bare, so the slash command still runs — only for user
+  schedules and an agent's schedule on its own Session. Another agent's
+  slash command is refused at creation and, if one exists anyway, headered
+  (never run as a command).
 - Policy: an agent may schedule its own Session without a prompt (a
   delayed, user-visible reminder, not a self-write loop); another Session
-  follows the `send_text` write policy. Agents update/remove only schedules
+  follows the `send_text` write policy at creation, when the agent edits it
+  (anything but a pause), and again at every delivery — there without a
+  prompt (`mcp_host::session_write_allowed_without_prompt`: Ask without a
+  remembered approval is no), skipping as `skipped: write access revoked`
+  (not disabled, so re-granting resumes it). Session ids are validated
+  (`controller_api::valid_session_id`) on every MCP schedule path and in
+  the runner; hand-edited invalid entries are hidden from every reader and
+  never run, but stay in the file untouched. Agents update/remove only schedules
   that target their Session or that they created. Cooperative, like the rest
   of the policy: hosted commands can edit the file directly.
 - Surfaces: MCP `sessions` actions `schedule` (create; `schedule_id` to
