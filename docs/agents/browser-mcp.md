@@ -74,6 +74,14 @@ own** — Unpeel authors the server and owns the tool schema).
   `UNPEEL_TEST_REMOTE_CDP_URL='wss://…' scripts/verify-browser.sh`
   exercises this path end to end when a disposable provider endpoint is
   available; the ordinary smoke remains local-only when it is absent.
+
+  An authenticated-WSS smoke test with a macOS Host, agent-browser 0.34.0,
+  and a disposable [Cloudbrowser virtual browser](https://cloudbrowser.tv/virtual-browser)
+  opened a test page and captured a screenshot. After `browser_close`, a
+  fresh CDP connection confirmed that the Session's pinned tab was gone and
+  the pre-existing tab was still open. To check cleanup with another provider,
+  start with a disposable browser and a known tab, then reconnect independently
+  after `browser_close` and check that only the Session's tab was removed.
 - Artifacts: with the default Settings ▸ Agent access auto-gallery toggle,
   screenshots land in
   `~/.unpeel/app-sessions/<id>/artifacts/browser/screenshots/`; when disabled,
