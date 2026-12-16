@@ -207,7 +207,11 @@ impl ScheduleRunner {
                 };
                 match decision {
                     Decision::Skip { reason, disable } => {
-                        trace(&format!("{} {reason}", schedule.id));
+                        trace(&format!(
+                            "{} {reason} ({})",
+                            schedule.id,
+                            row_diagnostics(&by_id, &schedule.session_id)
+                        ));
                         schedules::record_outcome(schedule, now, reason, false, disable);
                     }
                     Decision::Deliver => to_deliver.push(schedule.clone()),
@@ -293,7 +297,7 @@ impl ScheduleRunner {
                             "{schedule_id} could not resume {session_id}: {error:?}"
                         ));
                         let reason = if action == ControllerSessionAction::ResumeAgent {
-                            "skipped: no agent running"
+                            "skipped: couldn't resume the agent"
                         } else {
                             "skipped: couldn't resume the session"
                         };
@@ -320,6 +324,20 @@ impl ScheduleRunner {
     }
 }
 
+/// What the Host saw of a schedule's Session when it skipped, for the
+/// trace: liveness, status, and the observed runtime (never any content).
+fn row_diagnostics(rows: &HashMap<&str, &SessionRow>, session_id: &str) -> String {
+    match rows.get(session_id) {
+        Some(row) => format!(
+            "running={} status={:?} runtime={}",
+            row.running,
+            row.status,
+            row.active_runtime_id.as_deref().unwrap_or("none")
+        ),
+        None => "no session row".to_string(),
+    }
+}
+
 fn trace(message: &str) {
     crate::tracelog::trace("schedules", message);
 }
@@ -334,5 +352,49 @@ mod tests {
         assert_eq!(target_state(&rows, "../escape"), TargetState::Removed);
         assert_eq!(target_state(&rows, "a/b"), TargetState::Removed);
         assert_eq!(target_state(&rows, ""), TargetState::Removed);
+    }
+
+    fn running_row(id: &str, observed: Option<&str>, status: Status) -> SessionRow {
+        SessionRow {
+            id: id.into(),
+            host_started_at: None,
+            project_id: "project".into(),
+            label: id.into(),
+            command: "claude --resume x".into(),
+            active_runtime_id: observed.map(str::to_owned),
+            resume_available: false,
+            resume_agent_available: false,
+            resumable: false,
+            running: true,
+            status,
+            status_source: crate::sessions::StatusSource::None,
+            program_status: None,
+            created_at: 1,
+            pinned: false,
+            unread: false,
+            latest_alert_body: None,
+            cwd: "/tmp".into(),
+            activity_at: 1,
+            group_id: "project".into(),
+            detected_local_urls: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_idle_observed_agent_is_ready() {
+        // The Host records a running agent by its short name: an idle
+        // Claude it observes is ready for its schedule, not "no agent".
+        let id = "35b0fb5b-bf9c-489f-a9aa-1832a3fe44ca";
+        let claude = running_row(id, Some("claude"), Status::Idle);
+        let rows = HashMap::from([(id, &claude)]);
+        assert_eq!(target_state(&rows, id), TargetState::Ready);
+
+        let busy = running_row(id, Some("claude"), Status::Busy);
+        let rows = HashMap::from([(id, &busy)]);
+        assert_eq!(target_state(&rows, id), TargetState::Busy);
+
+        let shell = running_row(id, None, Status::Idle);
+        let rows = HashMap::from([(id, &shell)]);
+        assert_eq!(target_state(&rows, id), TargetState::NoAgent);
     }
 }

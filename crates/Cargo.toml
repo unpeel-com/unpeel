@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
 # Locked dependencies (notably plist/time/instability) require Rust 1.88.
 # Keep this honest with the MSRV check in .github/workflows/linux-cli.yml.

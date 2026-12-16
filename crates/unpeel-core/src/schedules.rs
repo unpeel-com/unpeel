@@ -21,6 +21,12 @@ pub const MAX_TEXT_BYTES: usize = 8 * 1024;
 pub const MIN_INTERVAL_MINUTES: u32 = 5;
 /// A due schedule waits while its Session's agent is busy, then gives up.
 pub const BUSY_GIVE_UP_MS: u64 = 60 * 60 * 1000;
+/// How long a due agent-made schedule waits for its Session's agent to be
+/// seen again before skipping. The Host's view of which program runs in a
+/// terminal is a periodic observation that can briefly drop out (a process
+/// scan that comes back incomplete, an agent running a tool in the
+/// foreground); one such moment must not cost a daily run.
+pub const NO_AGENT_GRACE_MS: u64 = 10 * 60 * 1000;
 /// Runs missed while the Host was off are delivered once if this recent.
 pub const CATCH_UP_WINDOW_MS: u64 = 12 * 60 * 60 * 1000;
 /// `created_by` of a schedule a Controller (the user) made.
@@ -652,6 +658,9 @@ pub fn decide(
             reason: "skipped: session stopped",
             disable: false,
         },
+        TargetState::NoAgent if !schedule.is_user_created() && overdue <= NO_AGENT_GRACE_MS => {
+            Decision::Wait
+        }
         TargetState::NoAgent if !schedule.is_user_created() => Decision::Skip {
             reason: "skipped: no agent running",
             disable: false,
@@ -743,10 +752,15 @@ pub fn deliver(schedule: &Schedule) -> Result<(), String> {
     crate::session_input::deliver_sanitized_text(&schedule.session_id, &body, true)
 }
 
-/// Whether a catalog runtime id names an agent (not a shell or App).
+/// Whether an observed runtime names an agent (not a shell or App).
+/// Observations carry the runtime's short name (`claude`, the catalog's
+/// legacy slug), not its descriptor id (`com.anthropic.claude-code`);
+/// either is accepted.
 pub fn runtime_is_agent(runtime_id: &str) -> bool {
-    crate::runtime_catalog::builtin_runtime_catalog()
-        .by_id(runtime_id)
+    let catalog = crate::runtime_catalog::builtin_runtime_catalog();
+    catalog
+        .by_legacy_slug(runtime_id)
+        .or_else(|| catalog.by_id(runtime_id))
         .is_some_and(|runtime| runtime.display.kind == crate::runtime_catalog::RuntimeKind::Agent)
 }
 
@@ -1189,6 +1203,17 @@ mod tests {
     }
 
     #[test]
+    fn observed_agents_count_as_agents() {
+        // What the Host records for a running agent is its short name.
+        for observed in ["claude", "codex", "gemini"] {
+            assert!(runtime_is_agent(observed), "{observed}");
+        }
+        assert!(runtime_is_agent("com.anthropic.claude-code"));
+        assert!(!runtime_is_agent("zsh"));
+        assert!(!runtime_is_agent(""));
+    }
+
+    #[test]
     fn only_user_schedules_resume_a_stopped_session() {
         let s = schedule(Timing::Interval { minutes: 60 }, 1_000);
         assert_eq!(
@@ -1204,12 +1229,32 @@ mod tests {
                 disable: false
             }
         );
+        // A moment with no agent seen waits for it to be seen again; only a
+        // lasting absence skips.
         assert_eq!(
             decide(&own, 1_000, TargetState::NoAgent, true),
+            Decision::Wait
+        );
+        assert_eq!(
+            decide(&own, 1_000 + NO_AGENT_GRACE_MS, TargetState::NoAgent, true),
+            Decision::Wait
+        );
+        assert_eq!(
+            decide(&own, 1_001 + NO_AGENT_GRACE_MS, TargetState::NoAgent, true),
             Decision::Skip {
                 reason: "skipped: no agent running",
                 disable: false
             }
+        );
+        // Seen again within the grace: delivered.
+        assert_eq!(
+            decide(
+                &own,
+                1_000 + NO_AGENT_GRACE_MS / 2,
+                TargetState::Ready,
+                true
+            ),
+            Decision::Deliver
         );
         // Unknown provenance fails closed too.
         let mut legacy = s.clone();

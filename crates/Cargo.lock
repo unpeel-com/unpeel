@@ -1836,7 +1836,7 @@ dependencies = [
 
 [[package]]
 name = "unpeel-changes"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -1849,7 +1849,7 @@ dependencies = [
 
 [[package]]
 name = "unpeel-cli"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "libc",
  "serde",
@@ -1863,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "unpeel-core"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "unpeel-files"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "unpeel-host"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -1914,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "unpeel-license-notices"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "serde_json",
  "sha2",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "unpeel-native-bridge"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "unpeel-serve"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "unpeel-tui-kit"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
